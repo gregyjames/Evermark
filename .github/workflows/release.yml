@@ -21,7 +21,7 @@ jobs:
       ext_tag_name: ${{ steps.release.outputs['extension--tag_name'] }}
       ext_version: ${{ steps.release.outputs['extension--version'] }}
     steps:
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         id: release
 
   release-app:
