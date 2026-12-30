@@ -49,6 +49,9 @@ cargo test
 
 See [`extension/README.md`](extension/README.md) for installation and local bridge details.
 
+### Official Extensions 
+1. Firefox: https://addons.mozilla.org/en-US/firefox/addon/evermark-clipper/
+
 ## License
 
 Copyright (C) 2026 Greg James

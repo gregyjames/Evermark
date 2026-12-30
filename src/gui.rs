@@ -1321,6 +1321,7 @@ fn prompt_discard_on_flush_error(
         });
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn decode_tray_template_icon() -> Result<(Vec<u8>, u32, u32), String> {
     let bytes = include_bytes!("../icons/tray-template.png");
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes.as_slice()));
@@ -1360,6 +1361,8 @@ fn hide_main_window(app: &tauri::AppHandle, hide_dock: bool) {
     if hide_dock {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = hide_dock;
 }
 
 fn setup_tray(app: &tauri::App, settings: Arc<Mutex<AppSettings>>) -> tauri::Result<()> {
