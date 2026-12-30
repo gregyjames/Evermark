@@ -318,6 +318,7 @@ export async function refreshBookmarks(): Promise<void> {
     reconcile(rows, "id")(d.bookmarks);
     clampSelection(d);
   });
+  flush();
 }
 
 export function scheduleSearchRefresh(query: string): void {
@@ -352,6 +353,7 @@ export async function reloadAll(): Promise<void> {
     reconcile(rows, "id")(d.bookmarks);
     clampSelection(d);
   });
+  flush();
 }
 
 export function toggleTagFilter(tag: string): void {
@@ -404,7 +406,6 @@ export async function filterRelatedTo(bm: {
     })(d.filter);
   });
   await refreshBookmarks();
-  flush();
   if (seq !== navJumpSeq || state.dbSession !== reqSession || state.filter.relatedTo !== bm.id) {
     return;
   }
@@ -521,7 +522,6 @@ export async function jumpToBookmark(
       }
       return "aborted";
     }
-    flush();
     if (seq !== navJumpSeq || state.dbSession !== reqSession) return "aborted";
     idx = state.bookmarks.findIndex((b) => b.id === targetId);
   }
