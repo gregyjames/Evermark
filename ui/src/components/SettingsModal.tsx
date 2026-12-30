@@ -44,7 +44,7 @@ function SettingSwitch(props: {
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div class="settings-row" classList={{ "is-disabled": props.disabled }}>
+    <div class={["settings-row", { "is-disabled": props.disabled }]}>
       <div class="settings-row-text">
         <label class="settings-row-label" for={props.id}>
           {props.label}
@@ -55,10 +55,9 @@ function SettingSwitch(props: {
         id={props.id}
         type="button"
         role="switch"
-        aria-checked={props.checked}
+        aria-checked={props.checked ? "true" : "false"}
         disabled={props.disabled}
-        class="settings-switch"
-        classList={{ "is-on": props.checked }}
+        class={["settings-switch", { "is-on": props.checked }]}
         onClick={() => props.onChange(!props.checked)}
       >
         <span class="settings-switch-thumb" aria-hidden="true" />
@@ -77,28 +76,30 @@ export function SettingsModal() {
   const [showToken, setShowToken] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
 
-  createEffect(() => {
-    const open = settingsModalOpen();
-    if (open) {
-      previouslyFocused =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      requestAnimationFrame(() => {
-        if (!modalRef) return;
-        const target =
-          modalRef.querySelector<HTMLElement>(".settings-nav-item.active") ??
-          modalRef.querySelector<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          );
-        target?.focus();
-      });
-    } else if (previouslyFocused) {
-      const toRestore = previouslyFocused;
-      previouslyFocused = null;
-      if (toRestore.isConnected) {
-        toRestore.focus();
+  createEffect(
+    () => settingsModalOpen(),
+    (open) => {
+      if (open) {
+        previouslyFocused =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        requestAnimationFrame(() => {
+          if (!modalRef) return;
+          const target =
+            modalRef.querySelector<HTMLElement>(".settings-nav-item.active") ??
+            modalRef.querySelector<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+          target?.focus();
+        });
+      } else if (previouslyFocused) {
+        const toRestore = previouslyFocused;
+        previouslyFocused = null;
+        if (toRestore.isConnected) {
+          toRestore.focus();
+        }
       }
-    }
-  });
+    },
+  );
 
   const handleModalKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Tab" || !modalRef) return;
@@ -122,26 +123,29 @@ export function SettingsModal() {
     }
   };
 
-  createEffect(() => {
-    if (!settingsModalOpen() || activeTab() !== "extension") {
-      setShowToken(false);
-      setCopied(false);
-      return;
-    }
-    setBridgeLoading(true);
-    setBridgeError(null);
-    tauri
-      .getBridgeInfo()
-      .then((info) => {
-        setBridgeInfo(info);
-      })
-      .catch((err) => {
-        setBridgeError(String(err));
-      })
-      .finally(() => {
-        setBridgeLoading(false);
-      });
-  });
+  createEffect(
+    () => settingsModalOpen() && activeTab() === "extension",
+    (active) => {
+      if (!active) {
+        setShowToken(false);
+        setCopied(false);
+        return;
+      }
+      setBridgeLoading(true);
+      setBridgeError(null);
+      tauri
+        .getBridgeInfo()
+        .then((info) => {
+          setBridgeInfo(info);
+        })
+        .catch((err) => {
+          setBridgeError(String(err));
+        })
+        .finally(() => {
+          setBridgeLoading(false);
+        });
+    },
+  );
 
   const handleCopyToken = async () => {
     const info = bridgeInfo();
@@ -189,8 +193,7 @@ export function SettingsModal() {
                   <button
                     id={`settings-tab-${tab.id}`}
                     type="button"
-                    class="settings-nav-item"
-                    classList={{ active: activeTab() === tab.id }}
+                    class={["settings-nav-item", { active: activeTab() === tab.id }]}
                     aria-current={activeTab() === tab.id ? "page" : undefined}
                     onClick={() => setActiveTab(tab.id)}
                   >
@@ -231,9 +234,11 @@ export function SettingsModal() {
                         <button
                           id={`settings-theme-${opt.value}`}
                           type="button"
-                          aria-pressed={appSettings().theme === opt.value}
-                          class="settings-seg-btn"
-                          classList={{ active: appSettings().theme === opt.value }}
+                          aria-pressed={appSettings().theme === opt.value ? "true" : "false"}
+                          class={[
+                            "settings-seg-btn",
+                            { active: appSettings().theme === opt.value },
+                          ]}
                           onClick={() => void patchSettings({ theme: opt.value })}
                         >
                           {opt.label}
@@ -275,9 +280,8 @@ export function SettingsModal() {
                     <button
                       id="settings-tray-menu"
                       type="button"
-                      aria-pressed={appSettings().trayClickOpensMenu}
-                      class="settings-seg-btn"
-                      classList={{ active: appSettings().trayClickOpensMenu }}
+                      aria-pressed={appSettings().trayClickOpensMenu ? "true" : "false"}
+                      class={["settings-seg-btn", { active: appSettings().trayClickOpensMenu }]}
                       onClick={() => void patchSettings({ trayClickOpensMenu: true })}
                     >
                       Open menu
@@ -285,9 +289,8 @@ export function SettingsModal() {
                     <button
                       id="settings-tray-toggle"
                       type="button"
-                      aria-pressed={!appSettings().trayClickOpensMenu}
-                      class="settings-seg-btn"
-                      classList={{ active: !appSettings().trayClickOpensMenu }}
+                      aria-pressed={!appSettings().trayClickOpensMenu ? "true" : "false"}
+                      class={["settings-seg-btn", { active: !appSettings().trayClickOpensMenu }]}
                       onClick={() => void patchSettings({ trayClickOpensMenu: false })}
                     >
                       Toggle window
@@ -314,9 +317,13 @@ export function SettingsModal() {
                           <button
                             id={`settings-autolock-${opt.value}`}
                             type="button"
-                            aria-pressed={appSettings().autoLockMinutes === opt.value}
-                            class="settings-seg-btn"
-                            classList={{ active: appSettings().autoLockMinutes === opt.value }}
+                            aria-pressed={
+                              appSettings().autoLockMinutes === opt.value ? "true" : "false"
+                            }
+                            class={[
+                              "settings-seg-btn",
+                              { active: appSettings().autoLockMinutes === opt.value },
+                            ]}
                             onClick={() => void patchSettings({ autoLockMinutes: opt.value })}
                           >
                             {opt.label}

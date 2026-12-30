@@ -1,14 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSelector,
-  createSignal,
-  For,
-  onCleanup,
-  onMount,
-  Show,
-  untrack,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import {
   clearFilters,
   clearNavHistory,
@@ -40,10 +30,12 @@ function RowIcon(props: { bm: BookmarkRow }) {
   const [failed, setFailed] = createSignal(false);
   const src = () => resolveBookmarkIconSrc(props.bm, state.dbGeneration);
 
-  createEffect(() => {
-    src();
-    setFailed(false);
-  });
+  createEffect(
+    () => src(),
+    () => {
+      setFailed(false);
+    },
+  );
 
   return (
     <Show
@@ -68,7 +60,7 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
   const [scrollTop, setScrollTop] = createSignal(0);
   const [viewportHeight, setViewportHeight] = createSignal(600);
 
-  const isSelected = createSelector(() => state.selectedIndex);
+  const isSelected = (idx: number) => state.selectedIndex === idx;
 
   const virtualWindow = createMemo(() =>
     computeVirtualWindow(state.bookmarks.length, scrollTop(), viewportHeight()),
@@ -80,7 +72,7 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
     return state.bookmarks.slice(start, end + 1);
   });
 
-  onMount(() => {
+  onSettled(() => {
     if (!containerEl) return;
     setViewportHeight(containerEl.clientHeight || 600);
     const observer = new ResizeObserver(() => {
@@ -88,23 +80,28 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
       if (next && next > 0) setViewportHeight(next);
     });
     observer.observe(containerEl);
-    onCleanup(() => {
+    return () => {
       observer.disconnect();
       if (scrollRaf != null) cancelAnimationFrame(scrollRaf);
-    });
+    };
   });
 
-  createEffect(() => {
-    const totalHeight = computeVirtualTotalHeight(state.bookmarks.length);
-    const maxScroll = computeMaxScrollTop(totalHeight, viewportHeight());
-    if (!containerEl) return;
-    if (containerEl.scrollTop > maxScroll) {
-      containerEl.scrollTop = maxScroll;
-    }
-    if (containerEl.scrollTop !== untrack(scrollTop)) {
-      setScrollTop(containerEl.scrollTop);
-    }
-  });
+  createEffect(
+    () => ({
+      totalHeight: computeVirtualTotalHeight(state.bookmarks.length),
+      vpHeight: viewportHeight(),
+    }),
+    ({ totalHeight, vpHeight }) => {
+      const maxScroll = computeMaxScrollTop(totalHeight, vpHeight);
+      if (!containerEl) return;
+      if (containerEl.scrollTop > maxScroll) {
+        containerEl.scrollTop = maxScroll;
+      }
+      if (containerEl.scrollTop !== untrack(scrollTop)) {
+        setScrollTop(containerEl.scrollTop);
+      }
+    },
+  );
 
   const handleScroll = () => {
     if (scrollRaf != null) return;
@@ -177,7 +174,11 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
                 }
                 onClick={() => {
                   if (isTrashView()) {
-                    setState("filter", { query: "", tags: [], domain: null });
+                    setState((d) => {
+                      d.filter.query = "";
+                      d.filter.tags = [];
+                      d.filter.domain = null;
+                    });
                     void refreshBookmarks();
                   } else if (state.totalCount === 0) {
                     void importViaDialog();
@@ -198,8 +199,7 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
               const ix = () => virtualWindow().start + localIdx();
               return (
                 <div
-                  class="bm-row"
-                  classList={{ selected: isSelected(ix()) }}
+                  class={["bm-row", { selected: isSelected(ix()) }]}
                   style={{
                     position: "absolute",
                     top: `${ix() * BOOKMARK_ROW_STRIDE}px`,
@@ -207,11 +207,11 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
                     right: "0",
                   }}
                   role="option"
-                  tabIndex={0}
-                  aria-selected={isSelected(ix())}
+                  tabindex={0}
+                  aria-selected={isSelected(ix()) ? "true" : "false"}
                   aria-posinset={ix() + 1}
                   aria-setsize={state.bookmarks.length}
-                  draggable={bm.deletedAt == null}
+                  draggable={bm.deletedAt == null ? "true" : "false"}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -219,25 +219,40 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
                     }
                   }}
                   onDragStart={(e) => {
-                    setState({ draggingBookmarkId: bm.id, draggingFolderId: null });
+                    setState((d) => {
+                      d.draggingBookmarkId = bm.id;
+                      d.draggingFolderId = null;
+                    });
                     if (e.dataTransfer) {
                       e.dataTransfer.effectAllowed = "move";
                       e.dataTransfer.setData("application/x-bookmarks-item", String(bm.id));
                     }
                   }}
-                  onDragEnd={() => setState("draggingBookmarkId", null)}
+                  onDragEnd={() =>
+                    setState((d) => {
+                      d.draggingBookmarkId = null;
+                    })
+                  }
                   onClick={() => {
                     const idx = ix();
                     if (state.selectedIndex === idx && state.inspectorMode === "edit") {
-                      setState("inspectorMode", "closed");
+                      setState((d) => {
+                        d.inspectorMode = "closed";
+                        d.iconPopoverOpen = false;
+                        d.coverPopoverOpen = false;
+                      });
                     } else {
                       if (state.selectedIndex !== idx) {
                         resetDeleteConfirm();
                         clearNavHistory();
                       }
-                      setState({ selectedIndex: idx, inspectorMode: "edit" });
+                      setState((d) => {
+                        d.selectedIndex = idx;
+                        d.inspectorMode = "edit";
+                        d.iconPopoverOpen = false;
+                        d.coverPopoverOpen = false;
+                      });
                     }
-                    setState({ iconPopoverOpen: false, coverPopoverOpen: false });
                   }}
                   onDblClick={() => void openUrl(bm.url)}
                 >

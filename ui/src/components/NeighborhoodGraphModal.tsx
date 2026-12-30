@@ -137,59 +137,64 @@ export function NeighborhoodGraphModal() {
     }
   });
 
-  createEffect(() => {
-    const open = graphModalOpen();
-    const center = graphCenterId();
-    if (open) {
-      if (center != null && initialCenterId() == null) {
-        setInitialCenterId(center);
+  createEffect(
+    () => ({ open: graphModalOpen(), center: graphCenterId() }),
+    ({ open, center }) => {
+      if (open) {
+        if (center != null && initialCenterId() == null) {
+          setInitialCenterId(center);
+        }
+        if (!previousFocus && document.activeElement instanceof HTMLElement) {
+          previousFocus = document.activeElement;
+        }
+        requestAnimationFrame(() => modalRef?.focus());
+      } else {
+        clearSingleClickTimer();
+        setInitialCenterId(null);
+        setHoveredId(null);
       }
-      if (!previousFocus && document.activeElement instanceof HTMLElement) {
-        previousFocus = document.activeElement;
-      }
-      requestAnimationFrame(() => modalRef?.focus());
-    } else {
-      clearSingleClickTimer();
-      setInitialCenterId(null);
-      setHoveredId(null);
-    }
-  });
+    },
+  );
 
-  createEffect(() => {
-    const open = graphModalOpen();
-    const center = graphCenterId();
-    const d = depth();
-    const _gen = state.dbGeneration;
-    const _rev = linksRevision();
-    if (!open || center == null) {
-      loadSeq += 1;
+  createEffect(
+    () => ({
+      open: graphModalOpen(),
+      center: graphCenterId(),
+      d: depth(),
+      gen: state.dbGeneration,
+      rev: linksRevision(),
+    }),
+    ({ open, center, d }) => {
+      if (!open || center == null) {
+        loadSeq += 1;
+        setGraph(null);
+        setHoveredId(null);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+      const seq = ++loadSeq;
+      const reqSession = state.dbSession;
       setGraph(null);
       setHoveredId(null);
-      setLoading(false);
+      setLoading(true);
       setError(null);
-      return;
-    }
-    const seq = ++loadSeq;
-    const reqSession = state.dbSession;
-    setGraph(null);
-    setHoveredId(null);
-    setLoading(true);
-    setError(null);
-    tauri
-      .getBookmarkNeighborhood(center, d, 36)
-      .then((res) => {
-        if (seq === loadSeq && state.dbSession === reqSession) {
-          setGraph(res);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (seq === loadSeq && state.dbSession === reqSession) {
-          setError(String(err));
-          setLoading(false);
-        }
-      });
-  });
+      tauri
+        .getBookmarkNeighborhood(center, d, 36)
+        .then((res) => {
+          if (seq === loadSeq && state.dbSession === reqSession) {
+            setGraph(res);
+            setLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (seq === loadSeq && state.dbSession === reqSession) {
+            setError(String(err));
+            setLoading(false);
+          }
+        });
+    },
+  );
 
   const handleModalKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Tab" || !modalRef) return;
@@ -274,7 +279,7 @@ export function NeighborhoodGraphModal() {
           role="dialog"
           aria-modal="true"
           aria-label="Bookmark neighborhood graph"
-          tabIndex={-1}
+          tabindex={-1}
           onKeyDown={handleModalKeyDown}
         >
           <header class="graph-header">
@@ -310,9 +315,8 @@ export function NeighborhoodGraphModal() {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={depth() === 1}
-                  class="notes-mode-btn"
-                  classList={{ active: depth() === 1 }}
+                  aria-selected={depth() === 1 ? "true" : "false"}
+                  class={["notes-mode-btn", { active: depth() === 1 }]}
                   onClick={() => setDepth(1)}
                 >
                   1 hop
@@ -320,9 +324,8 @@ export function NeighborhoodGraphModal() {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={depth() === 2}
-                  class="notes-mode-btn"
-                  classList={{ active: depth() === 2 }}
+                  aria-selected={depth() === 2 ? "true" : "false"}
+                  class={["notes-mode-btn", { active: depth() === 2 }]}
                   onClick={() => setDepth(2)}
                 >
                   2 hops
@@ -388,12 +391,14 @@ export function NeighborhoodGraphModal() {
                         <Show when={src() && dst()}>
                           <path
                             d={edgePath(src() as PositionedNode, dst() as PositionedNode)}
-                            class="graph-edge"
-                            classList={{
-                              "is-note": edge.inNote && !edge.isManual,
-                              "is-highlighted": isEdgeHighlighted(edge),
-                              "is-dimmed": hoveredId() != null && !isEdgeHighlighted(edge),
-                            }}
+                            class={[
+                              "graph-edge",
+                              {
+                                "is-note": edge.inNote && !edge.isManual,
+                                "is-highlighted": isEdgeHighlighted(edge),
+                                "is-dimmed": hoveredId() != null && !isEdgeHighlighted(edge),
+                              },
+                            ]}
                             marker-end={edge.inNote ? "url(#graph-arrow)" : undefined}
                           />
                         </Show>
@@ -414,16 +419,18 @@ export function NeighborhoodGraphModal() {
                       return (
                         // biome-ignore lint/a11y/useSemanticElements: SVG node button
                         <g
-                          class="graph-node"
-                          classList={{
-                            "is-center": isCenter(),
-                            "is-hop2": p.node.hop === 2,
-                            "is-hovered": hoveredId() === p.node.id,
-                            "is-dimmed": dimmed(),
-                          }}
+                          class={[
+                            "graph-node",
+                            {
+                              "is-center": isCenter(),
+                              "is-hop2": p.node.hop === 2,
+                              "is-hovered": hoveredId() === p.node.id,
+                              "is-dimmed": dimmed(),
+                            },
+                          ]}
                           transform={`translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`}
                           role="button"
-                          tabIndex={0}
+                          tabindex={0}
                           aria-label={p.node.title || p.node.url}
                           onMouseEnter={() => setHoveredId(p.node.id)}
                           onMouseLeave={() => setHoveredId(null)}

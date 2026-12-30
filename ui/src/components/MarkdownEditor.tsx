@@ -17,7 +17,7 @@ import {
   placeholder,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { createEffect, onCleanup, onMount } from "solid-js";
+import { createEffect, onSettled } from "solid-js";
 import { formatBookmarkMarkdownLink } from "../markdown";
 import type { LinkedBookmarkRow } from "../types";
 
@@ -233,7 +233,7 @@ export function MarkdownEditor(props: {
     scroller.scrollTop = Math.max(0, Math.min(1, ratio)) * max;
   };
 
-  onMount(() => {
+  onSettled(() => {
     if (!hostRef) return;
 
     const handleScroll = () => {
@@ -352,34 +352,36 @@ export function MarkdownEditor(props: {
       setScrollRatio,
     });
 
-    onCleanup(() => {
+    return () => {
       if (scrollRaf != null) cancelAnimationFrame(scrollRaf);
       view?.scrollDOM.removeEventListener("scroll", handleScroll);
       view?.destroy();
       view = undefined;
-    });
+    };
   });
 
-  createEffect(() => {
-    const next = props.value;
-    if (!view) return;
-    const current = view.state.doc.toString();
-    if (next === current) return;
-    const { anchor, head } = view.state.selection.main;
-    const maxPos = next.length;
-    applyingExternal = true;
-    try {
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: next },
-        selection: {
-          anchor: Math.min(anchor, maxPos),
-          head: Math.min(head, maxPos),
-        },
-      });
-    } finally {
-      applyingExternal = false;
-    }
-  });
+  createEffect(
+    () => props.value,
+    (next) => {
+      if (!view) return;
+      const current = view.state.doc.toString();
+      if (next === current) return;
+      const { anchor, head } = view.state.selection.main;
+      const maxPos = next.length;
+      applyingExternal = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: current.length, insert: next },
+          selection: {
+            anchor: Math.min(anchor, maxPos),
+            head: Math.min(head, maxPos),
+          },
+        });
+      } finally {
+        applyingExternal = false;
+      }
+    },
+  );
 
   return <div ref={hostRef} class="notes-cm-host" />;
 }
