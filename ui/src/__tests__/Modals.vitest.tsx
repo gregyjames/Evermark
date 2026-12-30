@@ -297,23 +297,31 @@ describe("Modals and overlays", () => {
     expect(state.filter.relatedTo).toBe(2);
 
     // Reopen and double-click jumps to node
+    setState((d) => {
+      d.selectedIndex = 0;
+    });
     openGraphForBookmark(1);
     flush();
     await vi.runAllTimersAsync();
     await settle(6);
     const reopenedNodes = container.querySelectorAll<SVGGElement>(".graph-node");
     reopenedNodes[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-    await settle(4);
+    await settle(6);
     expect(graphModalOpen()).toBe(false);
+    expect(state.bookmarks[state.selectedIndex]?.id).toBe(2);
 
     // Reopen and press Enter on node
+    setState((d) => {
+      d.selectedIndex = 0;
+    });
     openGraphForBookmark(1);
     flush();
     await vi.runAllTimersAsync();
     await settle(6);
     pressKey(container.querySelectorAll<SVGGElement>(".graph-node")[1], "Enter");
-    await settle(4);
+    await settle(6);
     expect(graphModalOpen()).toBe(false);
+    expect(state.bookmarks[state.selectedIndex]?.id).toBe(2);
 
     // Backdrop click closes modal
     openGraphForBookmark(1);

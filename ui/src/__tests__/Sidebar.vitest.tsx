@@ -9,6 +9,7 @@ import {
   setState,
   settingsModalOpen,
   state,
+  statusMessage,
   themeMode,
 } from "../store";
 import {
@@ -171,18 +172,19 @@ describe("Sidebar", () => {
   });
 
   it("handles drag-and-drop for bookmarks and folders", async () => {
+    const folders = [
+      makeFolder({ id: 1, parentId: null, name: "Work" }),
+      makeFolder({ id: 2, parentId: null, name: "Personal" }),
+    ];
+    mockTauri.getOverview.mockResolvedValue(makeOverview({ folders }));
     setState((d) => {
-      d.folders = [
-        makeFolder({ id: 1, parentId: null, name: "Work" }),
-        makeFolder({ id: 2, parentId: null, name: "Personal" }),
-      ];
+      d.folders = folders;
     });
     flush();
 
     const container = mount(() => <Sidebar />);
     const unfiledBtn = mustQuery(container, '[data-collection="unfiled"]');
     const headerRow = mustQuery(container, ".section-header-row");
-    const folderRows = container.querySelectorAll<HTMLElement>(".folder-row-wrap .nav-row");
 
     // Drop bookmark onto Unfiled
     setState((d) => {
@@ -194,12 +196,14 @@ describe("Sidebar", () => {
     await settle(6);
     expect(mockTauri.moveBookmarkToFolder).toHaveBeenCalledWith(55, null);
 
-    // Drop bookmark onto folder
+    // Drop bookmark onto folder (re-query live row after reloadAll)
     setState((d) => {
       d.draggingBookmarkId = 66;
     });
     flush();
-    folderRows[0].dispatchEvent(createDragEvent("drop"));
+    const bookmarkTargetRow = mustQuery<HTMLElement>(container, ".folder-row-wrap .nav-row");
+    expect(bookmarkTargetRow.isConnected).toBe(true);
+    bookmarkTargetRow.dispatchEvent(createDragEvent("drop"));
     await settle(6);
     expect(mockTauri.moveBookmarkToFolder).toHaveBeenCalledWith(66, 1);
 
@@ -212,12 +216,14 @@ describe("Sidebar", () => {
     await settle(6);
     expect(mockTauri.moveFolder).toHaveBeenCalledWith(2, null);
 
-    // Drop folder onto another folder
+    // Drop folder onto another folder (re-query live row after reloadAll)
     setState((d) => {
       d.draggingFolderId = 2;
     });
     flush();
-    folderRows[0].dispatchEvent(createDragEvent("drop"));
+    const folderTargetRow = mustQuery<HTMLElement>(container, ".folder-row-wrap .nav-row");
+    expect(folderTargetRow.isConnected).toBe(true);
+    folderTargetRow.dispatchEvent(createDragEvent("drop"));
     await settle(6);
     expect(mockTauri.moveFolder).toHaveBeenCalledWith(2, 1);
   });
@@ -325,6 +331,9 @@ describe("Sidebar", () => {
     setInputValue(renameInput, "Fail");
     pressKey(renameInput, "Enter");
     await settle(6);
+    flush();
+    expect(statusMessage()).toContain("Rename failed");
+    expect(statusMessage()).toContain("rename err");
 
     // Move error
     mockTauri.moveFolder.mockRejectedValueOnce(new Error("move err"));
@@ -333,12 +342,18 @@ describe("Sidebar", () => {
     setSelectValue(moveSelect, "2");
     click(mustQuery(container, ".folder-move-bar .folder-del-btn"));
     await settle(6);
+    flush();
+    expect(statusMessage()).toContain("Move failed");
+    expect(statusMessage()).toContain("move err");
 
     // Delete error
     mockTauri.deleteFolder.mockRejectedValueOnce(new Error("delete err"));
     click(mustQuery(container, 'button[aria-label="Delete Work"]'));
     click(mustQuery(container, ".folder-delete-confirm .folder-del-btn:not(.danger)"));
     await settle(6);
+    flush();
+    expect(statusMessage()).toContain("Delete failed");
+    expect(statusMessage()).toContain("delete err");
 
     // Compact & export error paths in DB menu
     const trigger = mustQuery<HTMLButtonElement>(container, "#btn-db-trigger");
@@ -346,11 +361,17 @@ describe("Sidebar", () => {
     click(trigger);
     click(mustQuery(container, "#btn-db-compact"));
     await settle(6);
+    flush();
+    expect(statusMessage()).toContain("Compact failed");
+    expect(statusMessage()).toContain("compact err");
 
     mockTauri.pickAndExportNetscapeHtml.mockRejectedValueOnce(new Error("export err"));
     click(trigger);
     click(mustQuery(container, "#btn-db-export-html"));
     await settle(6);
+    flush();
     expect(mockTauri.pickAndExportNetscapeHtml).toHaveBeenCalledTimes(1);
+    expect(statusMessage()).toContain("Export failed");
+    expect(statusMessage()).toContain("export err");
   });
 });

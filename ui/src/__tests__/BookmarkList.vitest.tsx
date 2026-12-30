@@ -223,6 +223,9 @@ describe("BookmarkList", () => {
     vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error("denied"));
     click(mustQuery(container, 'button[title="Copy URL"]'));
     await settle();
+    flush();
+    expect(statusMessage()).toContain("Copy failed");
+    expect(statusMessage()).toContain("denied");
 
     const trashedBm = makeBookmark({
       id: 8,
@@ -239,10 +242,16 @@ describe("BookmarkList", () => {
     mockTauri.restoreBookmark.mockRejectedValueOnce(new Error("restore err"));
     click(mustQuery(container, 'button[title="Restore bookmark"]'));
     await settle();
+    flush();
+    expect(statusMessage()).toContain("Restore failed");
+    expect(statusMessage()).toContain("restore err");
 
     mockTauri.permanentlyDeleteBookmark.mockRejectedValueOnce(new Error("perm err"));
     click(mustQuery(container, 'button[title="Delete permanently"]'));
     await settle();
+    flush();
     expect(mockTauri.permanentlyDeleteBookmark).toHaveBeenCalledWith(8);
+    expect(statusMessage()).toContain("Delete failed");
+    expect(statusMessage()).toContain("perm err");
   });
 });

@@ -490,9 +490,11 @@ describe("Inspector", () => {
 
     // Cover and icon image error fallbacks
     mustQuery(container, "#insp-cover-img").dispatchEvent(new Event("error"));
-    const iconImg = container.querySelector("#icon-swatch img");
-    if (iconImg) iconImg.dispatchEvent(new Event("error"));
+    mustQuery(container, "#icon-swatch img").dispatchEvent(new Event("error"));
     flush();
+    expect(container.querySelector("#insp-cover-img")).toBeNull();
+    expect(container.querySelector("#icon-swatch img")).toBeNull();
+    expect(container.querySelector("#icon-swatch-mono")).not.toBeNull();
 
     // Trashed link shows restore status without navigating
     click(mustQuery(container, '#insp-notes a[href="evermark://bookmark/32"]'));

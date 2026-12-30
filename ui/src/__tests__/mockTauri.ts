@@ -2,6 +2,7 @@ import { flush } from "solid-js";
 import {
   clearRecentDbs,
   clearThumbnailCache,
+  resetFlushStatus,
   setAppSettings,
   setAuthDescOverride,
   setAuthMode,
@@ -10,7 +11,6 @@ import {
   setDbMenuOpen,
   setDropOverlayOpen,
   setExpandedFolders,
-  setFlushErrorMessage,
   setGraphCenterId,
   setGraphModalOpen,
   setLinksRevision,
@@ -70,7 +70,7 @@ export function resetStore(): void {
   setThemeMode("system");
   setAppSettings(makeSettings());
   setStatusMessage(null);
-  setFlushErrorMessage(null);
+  resetFlushStatus();
   setDropOverlayOpen(false);
   setNavBackStack([]);
   setNavForwardStack([]);
