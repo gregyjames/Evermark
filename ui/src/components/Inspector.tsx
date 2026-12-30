@@ -300,9 +300,8 @@ export function Inspector() {
     },
   );
 
-  const loadLinksFor = async (bookmarkId: number) => {
+  const loadLinksFor = async (bookmarkId: number, reqSession: number) => {
     const seq = ++linkLoadSeq;
-    const reqSession = state.dbSession;
     try {
       const links = await tauri.getBookmarkLinks(bookmarkId);
       if (
@@ -327,9 +326,10 @@ export function Inspector() {
         mode: state.inspectorMode,
         bmId: bm?.id ?? null,
         deletedAt: bm?.deletedAt ?? null,
+        session: state.dbSession,
       };
     },
-    ({ mode, bmId, deletedAt }) => {
+    ({ mode, bmId, deletedAt, session }) => {
       if (mode !== "edit" || bmId == null || deletedAt != null) {
         linkLoadSeq += 1;
         loadedLinksBookmarkId = null;
@@ -352,7 +352,7 @@ export function Inspector() {
       setLinkQuery("");
       setLinkCandidates([]);
       setLinkActiveIndex(0);
-      void loadLinksFor(bmId);
+      void loadLinksFor(bmId, session);
     },
   );
 
@@ -365,16 +365,16 @@ export function Inspector() {
         mode: state.inspectorMode,
         bmId: bm?.id ?? null,
         deletedAt: bm?.deletedAt ?? null,
+        session: state.dbSession,
       };
     },
-    ({ mode, bmId, deletedAt }) => {
+    ({ mode, bmId, deletedAt, session }) => {
       if (mode !== "edit" || bmId == null || deletedAt != null) {
         suggestedLoadSeq += 1;
         setSuggestedLinks([]);
         return;
       }
       const targetId = bmId;
-      const reqSession = state.dbSession;
       const seq = ++suggestedLoadSeq;
       setSuggestedLinks([]);
       tauri
@@ -382,7 +382,7 @@ export function Inspector() {
         .then((rows) => {
           if (
             seq === suggestedLoadSeq &&
-            state.dbSession === reqSession &&
+            state.dbSession === session &&
             state.inspectorMode === "edit" &&
             selectedBookmark()?.id === targetId
           ) {
@@ -402,19 +402,19 @@ export function Inspector() {
       trash: state.trashCount,
       mode: state.inspectorMode,
       ids: extractBookmarkLinkIds(notesInput()),
+      session: state.dbSession,
     }),
-    ({ mode, ids }) => {
+    ({ mode, ids, session }) => {
       if (mode !== "edit" || ids.length === 0) {
         noteLinkStatusSeq += 1;
         setNoteLinkStates({});
         return;
       }
       const seq = ++noteLinkStatusSeq;
-      const reqSession = state.dbSession;
       tauri
         .getBookmarkLinkStatuses(ids)
         .then((statuses) => {
-          if (seq === noteLinkStatusSeq && state.dbSession === reqSession) {
+          if (seq === noteLinkStatusSeq && state.dbSession === session) {
             setNoteLinkStates(statuses);
           }
         })
@@ -433,9 +433,10 @@ export function Inspector() {
         create: isCreate(),
         bmId: bm?.id ?? null,
         deletedAt: bm?.deletedAt ?? null,
+        session: state.dbSession,
       };
     },
-    ({ focused, query, create, bmId, deletedAt }) => {
+    ({ focused, query, create, bmId, deletedAt, session }) => {
       if (linkSearchTimer != null) {
         clearTimeout(linkSearchTimer);
         linkSearchTimer = null;
@@ -447,7 +448,6 @@ export function Inspector() {
         return;
       }
       const targetId = bmId;
-      const reqSession = state.dbSession;
       const seq = ++linkSearchSeq;
       setLinkCandidates([]);
       setLinkActiveIndex(0);
@@ -458,7 +458,7 @@ export function Inspector() {
           .then((rows) => {
             if (
               seq === linkSearchSeq &&
-              state.dbSession === reqSession &&
+              state.dbSession === session &&
               state.inspectorMode === "edit" &&
               selectedBookmark()?.id === targetId
             ) {
@@ -492,7 +492,7 @@ export function Inspector() {
       setLinkActiveIndex(0);
       setStatus("Linked bookmark");
       bumpLinksRevision();
-      await Promise.all([loadLinksFor(bmId), refreshBookmarks()]);
+      await Promise.all([loadLinksFor(bmId, reqSession), refreshBookmarks()]);
     } catch (err) {
       setStatus(`Link failed: ${err}`);
     }

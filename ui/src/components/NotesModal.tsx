@@ -95,19 +95,19 @@ export function NotesModal() {
       trash: state.trashCount,
       open: isOpen(),
       ids: extractBookmarkLinkIds(value()),
+      session: state.dbSession,
     }),
-    ({ open, ids }) => {
+    ({ open, ids, session }) => {
       if (!open || ids.length === 0) {
         linkStatusSeq += 1;
         setLinkStates({});
         return;
       }
       const seq = ++linkStatusSeq;
-      const reqSession = state.dbSession;
       tauri
         .getBookmarkLinkStatuses(ids)
         .then((statuses) => {
-          if (seq === linkStatusSeq && state.dbSession === reqSession) {
+          if (seq === linkStatusSeq && state.dbSession === session) {
             setLinkStates(statuses);
           }
         })

@@ -366,7 +366,7 @@ export function App() {
               role="status"
               aria-live="polite"
             >
-              {activeStatusMessage() ?? ""}
+              {activeStatusMessage() ?? undefined}
             </footer>
           </div>
         </main>
