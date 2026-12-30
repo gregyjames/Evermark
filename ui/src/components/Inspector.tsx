@@ -53,10 +53,12 @@ function LinkBookmarkIcon(props: {
 }) {
   const [failed, setFailed] = createSignal(false);
   const iconSrc = () => resolveBookmarkIconSrc(props.item, state.dbGeneration);
-  createEffect(() => {
-    iconSrc();
-    setFailed(false);
-  });
+  createEffect(
+    () => iconSrc(),
+    () => {
+      setFailed(false);
+    },
+  );
   return (
     <span class="linked-bookmark-icon">
       <Show
@@ -122,25 +124,28 @@ export function Inspector() {
     state.inspectorMode === "create" ? null : (selectedBookmark()?.id ?? null),
   );
 
-  createEffect(() => {
-    const _mode = state.inspectorMode;
-    const _id = selectedBookmarkId();
-    const _session = state.dbSession;
-    setMoreMenuOpen(false);
-    setTagAdding(false);
-    setLinkPickerOpen(false);
-  });
+  createEffect(
+    () => ({ mode: state.inspectorMode, id: selectedBookmarkId(), session: state.dbSession }),
+    () => {
+      setMoreMenuOpen(false);
+      setTagAdding(false);
+      setLinkPickerOpen(false);
+    },
+  );
 
-  createEffect(() => {
-    if (!moreMenuOpen()) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (moreMenuWrapRef && !moreMenuWrapRef.contains(e.target as Node)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutside);
-    onCleanup(() => document.removeEventListener("mousedown", handleOutside));
-  });
+  createEffect(
+    () => moreMenuOpen(),
+    (open) => {
+      if (!open) return;
+      const handleOutside = (e: MouseEvent) => {
+        if (moreMenuWrapRef && !moreMenuWrapRef.contains(e.target as Node)) {
+          setMoreMenuOpen(false);
+        }
+      };
+      document.addEventListener("mousedown", handleOutside);
+      return () => document.removeEventListener("mousedown", handleOutside);
+    },
+  );
 
   const isOpen = () =>
     state.inspectorMode !== "closed" &&
@@ -195,73 +200,105 @@ export function Inspector() {
   };
 
   // Sync form fields when mode or selected bookmark changes
-  createEffect(() => {
-    setUrlError("");
-    if (!isOpen()) {
-      return;
-    }
-    if (isCreate()) {
-      if (!state.draft.url.trim()) {
-        metaFetchSeq += 1;
-        lastAutofilledUrl = "";
-        setFetchingMeta(false);
-      }
-      setTitleInput(state.draft.title);
-      setUrlInput(state.draft.url);
-      setNotesInput(state.draft.notes);
-      setIconUrlInput(state.draft.iconUri ?? "");
-      setCoverUri(state.draft.thumbnailUri);
-      setCoverFailed(false);
-      if (document.activeElement !== coverUrlRef) {
-        setCoverUrlInput(state.draft.thumbnailUri ?? "");
-      }
-      return;
-    }
-
-    metaFetchSeq += 1;
-    lastAutofilledUrl = "";
-    setFetchingMeta(false);
-
-    const bm = selectedBookmark();
-    if (!bm) return;
-    setTitleInput(bm.title);
-    setUrlInput(bm.url);
-    setNotesInput(bm.notes);
-    setIconUrlInput(bm.iconUri ?? "");
-    if (!bm.hasThumbnail) {
-      setCoverUri(null);
-      setCoverFailed(false);
-      if (document.activeElement !== coverUrlRef) setCoverUrlInput("");
-    } else if (thumbnailCache.has(bm.id)) {
-      const cached = thumbnailCache.get(bm.id) ?? null;
-      setCoverUri(cached);
-      setCoverFailed(false);
-      if (document.activeElement !== coverUrlRef) setCoverUrlInput(cached ?? "");
-    } else {
-      setCoverUri(null);
-      setCoverFailed(false);
-      if (document.activeElement !== coverUrlRef) setCoverUrlInput("");
-      const targetId = bm.id;
-      const reqSession = state.dbSession;
-      tauri
-        .getBookmarkThumbnail(targetId)
-        .then((uri) => {
-          if (state.dbSession !== reqSession) return;
-          thumbnailCache.set(targetId, uri);
-          if (state.inspectorMode === "edit" && selectedBookmark()?.id === targetId) {
-            setCoverUri(uri);
-            setCoverFailed(false);
-            if (document.activeElement !== coverUrlRef) setCoverUrlInput(uri ?? "");
+  createEffect(
+    () => {
+      const open = isOpen();
+      const create = isCreate();
+      const bm = create ? null : selectedBookmark();
+      const draft = create
+        ? {
+            title: state.draft.title,
+            url: state.draft.url,
+            notes: state.draft.notes,
+            iconUri: state.draft.iconUri,
+            thumbnailUri: state.draft.thumbnailUri,
           }
-        })
-        .catch(() => {});
-    }
-  });
+        : null;
+      return {
+        open,
+        create,
+        draft,
+        bm: bm
+          ? {
+              id: bm.id,
+              title: bm.title,
+              url: bm.url,
+              notes: bm.notes,
+              iconUri: bm.iconUri,
+              hasThumbnail: bm.hasThumbnail,
+            }
+          : null,
+        session: state.dbSession,
+      };
+    },
+    ({ open, create, draft, bm, session }) => {
+      setUrlError("");
+      if (!open) {
+        return;
+      }
+      if (create && draft) {
+        if (!draft.url.trim()) {
+          metaFetchSeq += 1;
+          lastAutofilledUrl = "";
+          setFetchingMeta(false);
+        }
+        setTitleInput(draft.title);
+        setUrlInput(draft.url);
+        setNotesInput(draft.notes);
+        setIconUrlInput(draft.iconUri ?? "");
+        setCoverUri(draft.thumbnailUri);
+        setCoverFailed(false);
+        if (document.activeElement !== coverUrlRef) {
+          setCoverUrlInput(draft.thumbnailUri ?? "");
+        }
+        return;
+      }
 
-  createEffect(() => {
-    activeIconSrc();
-    setIconFailed(false);
-  });
+      metaFetchSeq += 1;
+      lastAutofilledUrl = "";
+      setFetchingMeta(false);
+
+      if (!bm) return;
+      setTitleInput(bm.title);
+      setUrlInput(bm.url);
+      setNotesInput(bm.notes);
+      setIconUrlInput(bm.iconUri ?? "");
+      if (!bm.hasThumbnail) {
+        setCoverUri(null);
+        setCoverFailed(false);
+        if (document.activeElement !== coverUrlRef) setCoverUrlInput("");
+      } else if (thumbnailCache.has(bm.id)) {
+        const cached = thumbnailCache.get(bm.id) ?? null;
+        setCoverUri(cached);
+        setCoverFailed(false);
+        if (document.activeElement !== coverUrlRef) setCoverUrlInput(cached ?? "");
+      } else {
+        setCoverUri(null);
+        setCoverFailed(false);
+        if (document.activeElement !== coverUrlRef) setCoverUrlInput("");
+        const targetId = bm.id;
+        tauri
+          .getBookmarkThumbnail(targetId)
+          .then((uri) => {
+            if (state.dbSession !== session) return;
+            thumbnailCache.set(targetId, uri);
+            if (state.inspectorMode === "edit" && selectedBookmark()?.id === targetId) {
+              setCoverUri(uri);
+              setCoverFailed(false);
+              if (document.activeElement !== coverUrlRef) setCoverUrlInput(uri ?? "");
+            }
+          })
+          .catch(() => {});
+      }
+    },
+  );
+
+  createEffect(
+    () => activeIconSrc(),
+    () => {
+      setIconFailed(false);
+    },
+  );
 
   const loadLinksFor = async (bookmarkId: number) => {
     const seq = ++linkLoadSeq;
@@ -281,134 +318,160 @@ export function Inspector() {
     }
   };
 
-  createEffect(() => {
-    const _gen = state.dbGeneration;
-    const _rev = linksRevision();
-    const bm = selectedBookmark();
-    if (state.inspectorMode !== "edit" || !bm || bm.deletedAt != null) {
-      linkLoadSeq += 1;
-      loadedLinksBookmarkId = null;
-      linkSearchSeq += 1;
-      if (linkSearchTimer != null) {
-        clearTimeout(linkSearchTimer);
-        linkSearchTimer = null;
+  createEffect(
+    () => {
+      const bm = selectedBookmark();
+      return {
+        gen: state.dbGeneration,
+        rev: linksRevision(),
+        mode: state.inspectorMode,
+        bmId: bm?.id ?? null,
+        deletedAt: bm?.deletedAt ?? null,
+      };
+    },
+    ({ mode, bmId, deletedAt }) => {
+      if (mode !== "edit" || bmId == null || deletedAt != null) {
+        linkLoadSeq += 1;
+        loadedLinksBookmarkId = null;
+        linkSearchSeq += 1;
+        if (linkSearchTimer != null) {
+          clearTimeout(linkSearchTimer);
+          linkSearchTimer = null;
+        }
+        setLinkedBookmarks([]);
+        setSuggestedLinks([]);
+        setLinkQuery("");
+        setLinkCandidates([]);
+        setLinkActiveIndex(0);
+        return;
       }
-      setLinkedBookmarks([]);
-      setSuggestedLinks([]);
+      if (loadedLinksBookmarkId !== bmId) {
+        setLinkedBookmarks([]);
+        loadedLinksBookmarkId = bmId;
+      }
       setLinkQuery("");
       setLinkCandidates([]);
       setLinkActiveIndex(0);
-      return;
-    }
-    if (loadedLinksBookmarkId !== bm.id) {
-      setLinkedBookmarks([]);
-      loadedLinksBookmarkId = bm.id;
-    }
-    setLinkQuery("");
-    setLinkCandidates([]);
-    setLinkActiveIndex(0);
-    void loadLinksFor(bm.id);
-  });
+      void loadLinksFor(bmId);
+    },
+  );
 
-  createEffect(() => {
-    const _gen = state.dbGeneration;
-    const _rev = linksRevision();
-    const bm = selectedBookmark();
-    if (state.inspectorMode !== "edit" || !bm || bm.deletedAt != null) {
-      suggestedLoadSeq += 1;
+  createEffect(
+    () => {
+      const bm = selectedBookmark();
+      return {
+        gen: state.dbGeneration,
+        rev: linksRevision(),
+        mode: state.inspectorMode,
+        bmId: bm?.id ?? null,
+        deletedAt: bm?.deletedAt ?? null,
+      };
+    },
+    ({ mode, bmId, deletedAt }) => {
+      if (mode !== "edit" || bmId == null || deletedAt != null) {
+        suggestedLoadSeq += 1;
+        setSuggestedLinks([]);
+        return;
+      }
+      const targetId = bmId;
+      const reqSession = state.dbSession;
+      const seq = ++suggestedLoadSeq;
       setSuggestedLinks([]);
-      return;
-    }
-    const targetId = bm.id;
-    const reqSession = state.dbSession;
-    const seq = ++suggestedLoadSeq;
-    setSuggestedLinks([]);
-    tauri
-      .suggestBookmarkLinks(targetId, 4)
-      .then((rows) => {
-        if (
-          seq === suggestedLoadSeq &&
-          state.dbSession === reqSession &&
-          state.inspectorMode === "edit" &&
-          selectedBookmark()?.id === targetId
-        ) {
-          setSuggestedLinks(rows);
-        }
-      })
-      .catch(() => {
-        if (seq === suggestedLoadSeq) setSuggestedLinks([]);
-      });
-  });
-
-  createEffect(() => {
-    const _gen = state.dbGeneration;
-    const _rev = linksRevision();
-    const _trash = state.trashCount;
-    if (state.inspectorMode !== "edit") {
-      noteLinkStatusSeq += 1;
-      setNoteLinkStates({});
-      return;
-    }
-    const ids = extractBookmarkLinkIds(notesInput());
-    if (ids.length === 0) {
-      noteLinkStatusSeq += 1;
-      setNoteLinkStates({});
-      return;
-    }
-    const seq = ++noteLinkStatusSeq;
-    const reqSession = state.dbSession;
-    tauri
-      .getBookmarkLinkStatuses(ids)
-      .then((statuses) => {
-        if (seq === noteLinkStatusSeq && state.dbSession === reqSession) {
-          setNoteLinkStates(statuses);
-        }
-      })
-      .catch(() => {
-        if (seq === noteLinkStatusSeq) setNoteLinkStates({});
-      });
-  });
-
-  createEffect(() => {
-    const focused = linkFocused();
-    const query = linkQuery();
-    const create = isCreate();
-    const bm = selectedBookmark();
-    if (linkSearchTimer != null) {
-      clearTimeout(linkSearchTimer);
-      linkSearchTimer = null;
-    }
-    if (!focused || create || !bm || bm.deletedAt != null) {
-      linkSearchSeq += 1;
-      setLinkCandidates([]);
-      setLinkActiveIndex(0);
-      return;
-    }
-    const targetId = bm.id;
-    const reqSession = state.dbSession;
-    const seq = ++linkSearchSeq;
-    setLinkCandidates([]);
-    setLinkActiveIndex(0);
-    linkSearchTimer = setTimeout(() => {
-      linkSearchTimer = null;
       tauri
-        .searchLinkableBookmarks(targetId, query, 8)
+        .suggestBookmarkLinks(targetId, 4)
         .then((rows) => {
           if (
-            seq === linkSearchSeq &&
+            seq === suggestedLoadSeq &&
             state.dbSession === reqSession &&
             state.inspectorMode === "edit" &&
             selectedBookmark()?.id === targetId
           ) {
-            setLinkCandidates(rows);
-            setLinkActiveIndex(0);
+            setSuggestedLinks(rows);
           }
         })
         .catch(() => {
-          if (seq === linkSearchSeq) setLinkCandidates([]);
+          if (seq === suggestedLoadSeq) setSuggestedLinks([]);
         });
-    }, 120);
-  });
+    },
+  );
+
+  createEffect(
+    () => ({
+      gen: state.dbGeneration,
+      rev: linksRevision(),
+      trash: state.trashCount,
+      mode: state.inspectorMode,
+      ids: extractBookmarkLinkIds(notesInput()),
+    }),
+    ({ mode, ids }) => {
+      if (mode !== "edit" || ids.length === 0) {
+        noteLinkStatusSeq += 1;
+        setNoteLinkStates({});
+        return;
+      }
+      const seq = ++noteLinkStatusSeq;
+      const reqSession = state.dbSession;
+      tauri
+        .getBookmarkLinkStatuses(ids)
+        .then((statuses) => {
+          if (seq === noteLinkStatusSeq && state.dbSession === reqSession) {
+            setNoteLinkStates(statuses);
+          }
+        })
+        .catch(() => {
+          if (seq === noteLinkStatusSeq) setNoteLinkStates({});
+        });
+    },
+  );
+
+  createEffect(
+    () => {
+      const bm = selectedBookmark();
+      return {
+        focused: linkFocused(),
+        query: linkQuery(),
+        create: isCreate(),
+        bmId: bm?.id ?? null,
+        deletedAt: bm?.deletedAt ?? null,
+      };
+    },
+    ({ focused, query, create, bmId, deletedAt }) => {
+      if (linkSearchTimer != null) {
+        clearTimeout(linkSearchTimer);
+        linkSearchTimer = null;
+      }
+      if (!focused || create || bmId == null || deletedAt != null) {
+        linkSearchSeq += 1;
+        setLinkCandidates([]);
+        setLinkActiveIndex(0);
+        return;
+      }
+      const targetId = bmId;
+      const reqSession = state.dbSession;
+      const seq = ++linkSearchSeq;
+      setLinkCandidates([]);
+      setLinkActiveIndex(0);
+      linkSearchTimer = setTimeout(() => {
+        linkSearchTimer = null;
+        tauri
+          .searchLinkableBookmarks(targetId, query, 8)
+          .then((rows) => {
+            if (
+              seq === linkSearchSeq &&
+              state.dbSession === reqSession &&
+              state.inspectorMode === "edit" &&
+              selectedBookmark()?.id === targetId
+            ) {
+              setLinkCandidates(rows);
+              setLinkActiveIndex(0);
+            }
+          })
+          .catch(() => {
+            if (seq === linkSearchSeq) setLinkCandidates([]);
+          });
+      }, 120);
+    },
+  );
 
   const addLinkTo = async (candidate: { id: number }) => {
     const bm = selectedBookmark();
@@ -493,20 +556,22 @@ export function Inspector() {
       if (!folderChanged && propagated === 0 && !filterMayExclude) {
         const currentIdx = state.bookmarks.findIndex((b) => b.id === targetId);
         if (currentIdx >= 0) {
-          setState("bookmarks", currentIdx, (prev) => ({
-            ...prev,
-            title: input.title,
-            url: input.url,
-            domain: domainFromUrl(input.url),
-            notes: input.notes ?? prev.notes,
-            iconUri: overrides.iconUri !== undefined ? overrides.iconUri : prev.iconUri,
-            iconId: overrides.iconUri !== undefined ? null : prev.iconId,
-            hasThumbnail:
-              overrides.thumbnailUri !== undefined
-                ? Boolean(overrides.thumbnailUri)
-                : prev.hasThumbnail,
-            lastModified: Date.now() * 1000,
-          }));
+          setState((d) => {
+            const prev = d.bookmarks[currentIdx];
+            if (!prev) return;
+            prev.title = input.title;
+            prev.url = input.url;
+            prev.domain = domainFromUrl(input.url);
+            prev.notes = input.notes ?? prev.notes;
+            if (overrides.iconUri !== undefined) {
+              prev.iconUri = overrides.iconUri;
+              prev.iconId = null;
+            }
+            if (overrides.thumbnailUri !== undefined) {
+              prev.hasThumbnail = Boolean(overrides.thumbnailUri);
+            }
+            prev.lastModified = Date.now() * 1000;
+          });
         }
         if (
           overrides.thumbnailUri !== undefined &&
@@ -564,20 +629,30 @@ export function Inspector() {
     try {
       const meta = await tauri.fetchMetadataForUrl(trimmed);
       if (seq !== metaFetchSeq || !isCreate()) return;
-      if (!titleInput().trim() && meta.title) {
-        setTitleInput(meta.title);
-        setState("draft", "title", meta.title);
+      const metaTitle = meta.title;
+      if (!titleInput().trim() && metaTitle) {
+        setTitleInput(metaTitle);
+        setState((d) => {
+          d.draft.title = metaTitle;
+        });
       }
-      if (!notesInput().trim() && meta.description) {
-        setNotesInput(meta.description);
-        setState("draft", "notes", meta.description);
+      const metaDesc = meta.description;
+      if (!notesInput().trim() && metaDesc) {
+        setNotesInput(metaDesc);
+        setState((d) => {
+          d.draft.notes = metaDesc;
+        });
       }
       if (!state.draft.iconUri && meta.iconUri) {
-        setState("draft", "iconUri", meta.iconUri);
+        setState((d) => {
+          d.draft.iconUri = meta.iconUri;
+        });
         setIconUrlInput(meta.iconUri);
       }
       if (!state.draft.thumbnailUri && meta.coverUri) {
-        setState("draft", "thumbnailUri", meta.coverUri);
+        setState((d) => {
+          d.draft.thumbnailUri = meta.coverUri;
+        });
         setCoverUri(meta.coverUri);
         setCoverFailed(false);
         if (document.activeElement !== coverUrlRef) {
@@ -609,13 +684,19 @@ export function Inspector() {
         thumbnailUri: savedThumbnailUri,
         tags: [...state.draft.tags],
       });
-      setState({ inspectorMode: "edit", iconPopoverOpen: false });
+      setState((d) => {
+        d.inspectorMode = "edit";
+        d.iconPopoverOpen = false;
+      });
       setStatus("Bookmark created");
       await reloadAll();
       const idx = state.bookmarks.findIndex((b) => b.id === newId);
       const createdBm = idx >= 0 ? state.bookmarks[idx] : undefined;
       const generatedTitle = !title ? (createdBm?.title ?? "") : null;
-      if (idx >= 0) setState("selectedIndex", idx);
+      if (idx >= 0)
+        setState((d) => {
+          d.selectedIndex = idx;
+        });
 
       if (!hadThumbnail || !savedIconUri || !title || !notes) {
         const reqSession = state.dbSession;
@@ -655,13 +736,14 @@ export function Inspector() {
             }
             const targetIdx = state.bookmarks.findIndex((b) => b.id === newId);
             if (targetIdx >= 0) {
-              setState("bookmarks", targetIdx, (prev) => ({
-                ...prev,
-                title: nextTitle,
-                notes: shouldFillNotes && !prev.notes.trim() ? nextNotes : prev.notes,
-                iconUri: nextIcon ?? prev.iconUri,
-                hasThumbnail: Boolean(nextCover) || prev.hasThumbnail,
-              }));
+              setState((d) => {
+                const prev = d.bookmarks[targetIdx];
+                if (!prev) return;
+                prev.title = nextTitle;
+                if (shouldFillNotes && !prev.notes.trim()) prev.notes = nextNotes;
+                if (nextIcon != null) prev.iconUri = nextIcon;
+                if (nextCover) prev.hasThumbnail = true;
+              });
             }
             if (state.inspectorMode === "edit" && selectedBookmark()?.id === newId) {
               if (canReplaceTitle && meta.title) setTitleInput(meta.title);
@@ -685,7 +767,9 @@ export function Inspector() {
 
     if (isCreate()) {
       if (!state.draft.tags.some((t) => t.toLowerCase() === tag.toLowerCase())) {
-        setState("draft", "tags", (tags) => [...tags, tag]);
+        setState((d) => {
+          d.draft.tags.push(tag);
+        });
       }
       setTagInput("");
       return;
@@ -708,9 +792,12 @@ export function Inspector() {
         currentIdx >= 0 &&
         !state.bookmarks[currentIdx].tags.some((t) => t.toLowerCase() === tag.toLowerCase())
       ) {
-        setState("bookmarks", currentIdx, "tags", (tags) =>
-          [...tags, tag].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
-        );
+        setState((d) => {
+          const prev = d.bookmarks[currentIdx];
+          if (!prev) return;
+          prev.tags.push(tag);
+          prev.tags.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+        });
       }
       await loadOverview();
     } catch (err) {
@@ -725,9 +812,13 @@ export function Inspector() {
       return;
     }
     const uri = raw || null;
-    setState("coverPopoverOpen", false);
+    setState((d) => {
+      d.coverPopoverOpen = false;
+    });
     if (isCreate()) {
-      setState("draft", "thumbnailUri", uri);
+      setState((d) => {
+        d.draft.thumbnailUri = uri;
+      });
       setCoverUri(uri);
       setCoverFailed(false);
       setStatus(uri ? "Set cover URL" : "Removed cover");
@@ -744,14 +835,18 @@ export function Inspector() {
   const openIconPopover = () => {
     setMoreMenuOpen(false);
     const next = !state.iconPopoverOpen;
-    setState("iconPopoverOpen", next);
+    setState((d) => {
+      d.iconPopoverOpen = next;
+    });
     if (next) setTimeout(() => iconUrlRef?.focus(), 0);
   };
 
   const openCoverUrlPopover = () => {
     setMoreMenuOpen(false);
     const next = !state.coverPopoverOpen;
-    setState("coverPopoverOpen", next);
+    setState((d) => {
+      d.coverPopoverOpen = next;
+    });
     if (next) {
       setTimeout(() => {
         coverUrlRef?.focus();
@@ -779,7 +874,9 @@ export function Inspector() {
         (reqMode === "create" || selectedBookmark()?.id === reqBmId);
       if (!stillSameTarget) return;
       if (reqMode === "create") {
-        setState("draft", "thumbnailUri", fetched);
+        setState((d) => {
+          d.draft.thumbnailUri = fetched;
+        });
         setCoverUri(fetched);
         setCoverFailed(false);
         setStatus("Fetched cover");
@@ -796,7 +893,9 @@ export function Inspector() {
   const removeCover = async () => {
     setMoreMenuOpen(false);
     if (isCreate()) {
-      setState("draft", "thumbnailUri", null);
+      setState((d) => {
+        d.draft.thumbnailUri = null;
+      });
       setCoverUri(null);
     } else {
       await saveEditPatch({ thumbnailUri: null }, "Removed cover");
@@ -827,7 +926,9 @@ export function Inspector() {
         const trimmed = desc.trim();
         setNotesInput(trimmed);
         if (reqMode === "create") {
-          setState("draft", "notes", trimmed);
+          setState((d) => {
+            d.draft.notes = trimmed;
+          });
           setStatus("Fetched description into notes");
         } else {
           await saveEditPatch({ notes: trimmed }, "Fetched description into notes");
@@ -843,12 +944,7 @@ export function Inspector() {
   };
 
   return (
-    <aside
-      id="inspector"
-      class="inspector"
-      classList={{ open: isOpen() }}
-      aria-label="Bookmark inspector"
-    >
+    <aside id="inspector" class={["inspector", { open: isOpen() }]} aria-label="Bookmark inspector">
       <div class="inspector-inner">
         <div class="inspector-header">
           <div class="inspector-header-left">
@@ -945,7 +1041,7 @@ export function Inspector() {
                   type="button"
                   aria-label="Bookmark actions"
                   aria-haspopup="menu"
-                  aria-expanded={moreMenuOpen()}
+                  aria-expanded={moreMenuOpen() ? "true" : "false"}
                   onClick={() => setMoreMenuOpen((prev) => !prev)}
                 >
                   <Icon id="ic-more" class="ico ico-sm" />
@@ -1021,10 +1117,10 @@ export function Inspector() {
                 setMoreMenuOpen(false);
                 setTagAdding(false);
                 setLinkPickerOpen(false);
-                setState({
-                  inspectorMode: "closed",
-                  iconPopoverOpen: false,
-                  coverPopoverOpen: false,
+                setState((d) => {
+                  d.inspectorMode = "closed";
+                  d.iconPopoverOpen = false;
+                  d.coverPopoverOpen = false;
                 });
                 resetDeleteConfirm();
               }}
@@ -1126,7 +1222,7 @@ export function Inspector() {
             type="button"
             title="Change icon"
             aria-label="Change bookmark icon"
-            aria-expanded={state.iconPopoverOpen}
+            aria-expanded={state.iconPopoverOpen ? "true" : "false"}
             onClick={openIconPopover}
           >
             <Show
@@ -1157,7 +1253,10 @@ export function Inspector() {
               value={titleInput()}
               onInput={(e) => {
                 setTitleInput(e.currentTarget.value);
-                if (isCreate()) setState("draft", "title", e.currentTarget.value);
+                if (isCreate())
+                  setState((d) => {
+                    d.draft.title = e.currentTarget.value;
+                  });
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -1212,9 +1311,13 @@ export function Inspector() {
                     return;
                   }
                   const uri = raw || null;
-                  setState("iconPopoverOpen", false);
+                  setState((d) => {
+                    d.iconPopoverOpen = false;
+                  });
                   if (isCreate()) {
-                    setState("draft", "iconUri", uri);
+                    setState((d) => {
+                      d.draft.iconUri = uri;
+                    });
                   } else {
                     await saveEditPatch({ iconUri: uri });
                   }
@@ -1246,9 +1349,13 @@ export function Inspector() {
                       state.inspectorMode === reqMode &&
                       (reqMode === "create" || selectedBookmark()?.id === reqBmId);
                     if (!stillSameTarget) return;
-                    setState("iconPopoverOpen", false);
+                    setState((d) => {
+                      d.iconPopoverOpen = false;
+                    });
                     if (reqMode === "create") {
-                      setState("draft", "iconUri", dataUri);
+                      setState((d) => {
+                        d.draft.iconUri = dataUri;
+                      });
                       setStatus("Fetched icon");
                     } else {
                       await saveEditPatch({ iconUri: dataUri }, "Fetched icon");
@@ -1278,9 +1385,13 @@ export function Inspector() {
                       state.inspectorMode === reqMode &&
                       (reqMode === "create" || selectedBookmark()?.id === reqBmId);
                     if (!stillSameTarget) return;
-                    setState("iconPopoverOpen", false);
+                    setState((d) => {
+                      d.iconPopoverOpen = false;
+                    });
                     if (reqMode === "create") {
-                      setState("draft", "iconUri", dataUri);
+                      setState((d) => {
+                        d.draft.iconUri = dataUri;
+                      });
                     } else {
                       await saveEditPatch({ iconUri: dataUri });
                     }
@@ -1296,9 +1407,13 @@ export function Inspector() {
                 class="btn-link"
                 type="button"
                 onClick={async () => {
-                  setState("iconPopoverOpen", false);
+                  setState((d) => {
+                    d.iconPopoverOpen = false;
+                  });
                   if (isCreate()) {
-                    setState("draft", "iconUri", null);
+                    setState((d) => {
+                      d.draft.iconUri = null;
+                    });
                   } else {
                     await saveEditPatch({ iconUri: null });
                   }
@@ -1317,8 +1432,7 @@ export function Inspector() {
             </label>
             <select
               id="insp-folder"
-              class="prop-control prop-select"
-              classList={{ "prop-control-framed": isCreate() }}
+              class={["prop-control prop-select", { "prop-control-framed": isCreate() }]}
               value={
                 isCreate()
                   ? state.draft.folderId == null
@@ -1331,7 +1445,9 @@ export function Inspector() {
               onChange={(e) => {
                 const val = e.currentTarget.value ? Number(e.currentTarget.value) : null;
                 if (isCreate()) {
-                  setState("draft", "folderId", val);
+                  setState((d) => {
+                    d.draft.folderId = val;
+                  });
                 } else {
                   void saveEditPatch({ folderId: val });
                 }
@@ -1352,15 +1468,17 @@ export function Inspector() {
               <input
                 ref={urlRef}
                 id="insp-url"
-                class="prop-control prop-mono"
-                classList={{ "prop-control-framed": isCreate() }}
+                class={["prop-control prop-mono", { "prop-control-framed": isCreate() }]}
                 type="url"
                 placeholder="https://example.com"
                 spellcheck={false}
                 value={urlInput()}
                 onInput={(e) => {
                   setUrlInput(e.currentTarget.value);
-                  if (isCreate()) setState("draft", "url", e.currentTarget.value);
+                  if (isCreate())
+                    setState((d) => {
+                      d.draft.url = e.currentTarget.value;
+                    });
                 }}
                 onPaste={() => {
                   if (isCreate()) {
@@ -1391,8 +1509,7 @@ export function Inspector() {
               />
               <div
                 id="insp-url-error"
-                class="field-error"
-                classList={{ hidden: !urlError() }}
+                class={["field-error", { hidden: !urlError() }]}
                 role="alert"
               >
                 {urlError()}
@@ -1413,7 +1530,9 @@ export function Inspector() {
                       class="peek-tag"
                       onClick={async () => {
                         if (isCreate()) {
-                          setState("draft", "tags", (tags) => tags.filter((t) => t !== tag));
+                          setState((d) => {
+                            d.draft.tags = d.draft.tags.filter((t) => t !== tag);
+                          });
                           return;
                         }
                         const bm = selectedBookmark();
@@ -1432,9 +1551,10 @@ export function Inspector() {
                           }
                           const currentIdx = state.bookmarks.findIndex((b) => b.id === targetId);
                           if (currentIdx >= 0) {
-                            setState("bookmarks", currentIdx, "tags", (tags) =>
-                              tags.filter((t) => t !== tag),
-                            );
+                            setState((d) => {
+                              const prev = d.bookmarks[currentIdx];
+                              if (prev) prev.tags = prev.tags.filter((t) => t !== tag);
+                            });
                           }
                           await loadOverview();
                         } catch (err) {
@@ -1497,8 +1617,7 @@ export function Inspector() {
                   />
                   <div
                     id="tag-suggestions"
-                    class="tag-suggestions"
-                    classList={{ hidden: tagSuggestions().length === 0 }}
+                    class={["tag-suggestions", { hidden: tagSuggestions().length === 0 }]}
                     role="listbox"
                   >
                     <For each={tagSuggestions()}>
@@ -1544,7 +1663,7 @@ export function Inspector() {
                 id="insp-notes"
                 class="insp-notes-preview"
                 role="button"
-                tabIndex={0}
+                tabindex={0}
                 aria-label="Edit notes"
                 onClick={(e) => {
                   const anchor = e.target instanceof Element ? e.target.closest("a") : null;
@@ -1605,7 +1724,9 @@ export function Inspector() {
               value={notesInput()}
               onInput={(e) => {
                 setNotesInput(e.currentTarget.value);
-                setState("draft", "notes", e.currentTarget.value);
+                setState((d) => {
+                  d.draft.notes = e.currentTarget.value;
+                });
               }}
             />
           </Show>
@@ -1715,8 +1836,7 @@ export function Inspector() {
                       {(cand, idx) => (
                         <button
                           type="button"
-                          class="link-suggestion"
-                          classList={{ active: idx() === linkActiveIndex() }}
+                          class={["link-suggestion", { active: idx() === linkActiveIndex() }]}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => void addLinkTo(cand)}
                         >
@@ -1821,15 +1941,14 @@ export function Inspector() {
           <div id="insp-timestamps" class="insp-timestamps">
             {timestamps()}
           </div>
-          <div id="insp-edit-actions" class="insp-actions" classList={{ hidden: isCreate() }}>
+          <div id="insp-edit-actions" class={["insp-actions", { hidden: isCreate() }]}>
             <Show
               when={selectedBookmark()?.deletedAt == null}
               fallback={
                 <>
                   <button
                     id="btn-delete-forever"
-                    class="btn-link btn-danger"
-                    classList={{ confirming: isConfirmingDelete() }}
+                    class={["btn-link btn-danger", { confirming: isConfirmingDelete() }]}
                     type="button"
                     onClick={async () => {
                       const bm = selectedBookmark();
@@ -1868,8 +1987,7 @@ export function Inspector() {
             >
               <button
                 id="btn-delete"
-                class="btn-link btn-danger"
-                classList={{ confirming: isConfirmingDelete() }}
+                class={["btn-link btn-danger", { confirming: isConfirmingDelete() }]}
                 type="button"
                 onClick={async () => {
                   const bm = selectedBookmark();
@@ -1911,12 +2029,17 @@ export function Inspector() {
               </div>
             </Show>
           </div>
-          <div id="insp-create-actions" class="insp-actions" classList={{ hidden: !isCreate() }}>
+          <div id="insp-create-actions" class={["insp-actions", { hidden: !isCreate() }]}>
             <button
               id="btn-cancel-create"
               class="btn btn-ghost"
               type="button"
-              onClick={() => setState({ inspectorMode: "closed", iconPopoverOpen: false })}
+              onClick={() =>
+                setState((d) => {
+                  d.inspectorMode = "closed";
+                  d.iconPopoverOpen = false;
+                })
+              }
             >
               Cancel
             </button>

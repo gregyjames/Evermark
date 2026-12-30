@@ -56,54 +56,66 @@ export function NotesModal() {
     if (scrollUnlockTimer != null) clearTimeout(scrollUnlockTimer);
   });
 
-  createEffect(() => {
-    if (!isOpen()) return;
-    const handleModalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
-        e.preventDefault();
-        e.stopPropagation();
-        void saveAndClose();
-      }
-    };
-    document.addEventListener("keydown", handleModalKeyDown);
-    onCleanup(() => document.removeEventListener("keydown", handleModalKeyDown));
-  });
-
-  createEffect(() => {
-    const open = isOpen();
-    const create = isCreate();
-    const _bmId = create ? null : (selectedBookmark()?.id ?? null);
-    if (!open) return;
-    setValue(untrack(() => (create ? state.draft.notes : (selectedBookmark()?.notes ?? ""))));
-    setTimeout(() => {
-      if (untrack(mode) !== "preview") editorHandle?.focus();
-    }, 0);
-  });
-
-  createEffect(() => {
-    const _gen = state.dbGeneration;
-    const _trash = state.trashCount;
-    const open = isOpen();
-    const ids = extractBookmarkLinkIds(value());
-    if (!open || ids.length === 0) {
-      linkStatusSeq += 1;
-      setLinkStates({});
-      return;
-    }
-    const seq = ++linkStatusSeq;
-    const reqSession = state.dbSession;
-    tauri
-      .getBookmarkLinkStatuses(ids)
-      .then((statuses) => {
-        if (seq === linkStatusSeq && state.dbSession === reqSession) {
-          setLinkStates(statuses);
+  createEffect(
+    () => isOpen(),
+    (open) => {
+      if (!open) return;
+      const handleModalKeyDown = (e: KeyboardEvent) => {
+        if (e.defaultPrevented) return;
+        if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
+          e.preventDefault();
+          e.stopPropagation();
+          void saveAndClose();
         }
-      })
-      .catch(() => {
-        if (seq === linkStatusSeq) setLinkStates({});
-      });
-  });
+      };
+      document.addEventListener("keydown", handleModalKeyDown);
+      return () => document.removeEventListener("keydown", handleModalKeyDown);
+    },
+  );
+
+  createEffect(
+    () => {
+      const open = isOpen();
+      const create = isCreate();
+      const bmId = create ? null : (selectedBookmark()?.id ?? null);
+      return { open, create, bmId };
+    },
+    ({ open, create }) => {
+      if (!open) return;
+      setValue(untrack(() => (create ? state.draft.notes : (selectedBookmark()?.notes ?? ""))));
+      setTimeout(() => {
+        if (untrack(mode) !== "preview") editorHandle?.focus();
+      }, 0);
+    },
+  );
+
+  createEffect(
+    () => ({
+      gen: state.dbGeneration,
+      trash: state.trashCount,
+      open: isOpen(),
+      ids: extractBookmarkLinkIds(value()),
+    }),
+    ({ open, ids }) => {
+      if (!open || ids.length === 0) {
+        linkStatusSeq += 1;
+        setLinkStates({});
+        return;
+      }
+      const seq = ++linkStatusSeq;
+      const reqSession = state.dbSession;
+      tauri
+        .getBookmarkLinkStatuses(ids)
+        .then((statuses) => {
+          if (seq === linkStatusSeq && state.dbSession === reqSession) {
+            setLinkStates(statuses);
+          }
+        })
+        .catch(() => {
+          if (seq === linkStatusSeq) setLinkStates({});
+        });
+    },
+  );
 
   const lockScrollSource = (source: "editor" | "preview") => {
     scrollSource = source;
@@ -134,7 +146,9 @@ export function NotesModal() {
     if (saving()) return false;
     const trimmed = value().trim();
     if (isCreate()) {
-      setState("draft", "notes", trimmed);
+      setState((d) => {
+        d.draft.notes = trimmed;
+      });
       setNotesModalOpen(false);
       return true;
     }
@@ -187,11 +201,13 @@ export function NotesModal() {
     } else {
       const currentIdx = state.bookmarks.findIndex((b) => b.id === targetId);
       if (currentIdx >= 0) {
-        setState("bookmarks", currentIdx, (prev) => ({
-          ...prev,
-          notes: trimmed,
-          lastModified: Date.now() * 1000,
-        }));
+        setState((d) => {
+          const prev = d.bookmarks[currentIdx];
+          if (prev) {
+            prev.notes = trimmed;
+            prev.lastModified = Date.now() * 1000;
+          }
+        });
       }
       await refreshBookmarks().catch(() => {});
       if (state.dbSession !== reqSession) {
@@ -293,9 +309,8 @@ export function NotesModal() {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode() === "write"}
-                  class="notes-mode-btn"
-                  classList={{ active: mode() === "write" }}
+                  aria-selected={mode() === "write" ? "true" : "false"}
+                  class={["notes-mode-btn", { active: mode() === "write" }]}
                   onClick={() => setMode("write")}
                 >
                   Write
@@ -303,9 +318,8 @@ export function NotesModal() {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode() === "split"}
-                  class="notes-mode-btn"
-                  classList={{ active: mode() === "split" }}
+                  aria-selected={mode() === "split" ? "true" : "false"}
+                  class={["notes-mode-btn", { active: mode() === "split" }]}
                   onClick={() => setMode("split")}
                 >
                   Split
@@ -313,9 +327,8 @@ export function NotesModal() {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode() === "preview"}
-                  class="notes-mode-btn"
-                  classList={{ active: mode() === "preview" }}
+                  aria-selected={mode() === "preview" ? "true" : "false"}
+                  class={["notes-mode-btn", { active: mode() === "preview" }]}
                   onClick={() => setMode("preview")}
                 >
                   Preview
@@ -443,7 +456,7 @@ export function NotesModal() {
               </div>
             </Show>
 
-            <div class="notes-body" classList={{ split: mode() === "split" }}>
+            <div class={["notes-body", { split: mode() === "split" }]}>
               <Show when={mode() !== "preview"}>
                 <MarkdownEditor
                   value={value()}

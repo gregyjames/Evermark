@@ -1,4 +1,4 @@
-import { createMemo, createSelector, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import appIconUrl from "../../app-icon.png";
 import {
   cycleTheme,
@@ -35,9 +35,8 @@ export function Sidebar() {
 
   const flatFolders = createMemo(() => flattenFolders(state.folders, expandedFolders()));
   const topTags = createMemo(() => state.tags.slice(0, 40));
-  const isActiveFolder = createSelector(() =>
-    state.filter.collection.type === "folder" ? state.filter.collection.value : null,
-  );
+  const isActiveFolder = (id: number) =>
+    state.filter.collection.type === "folder" && state.filter.collection.value === id;
 
   const dbBadgeIcon = () => {
     const info = dbInfo();
@@ -72,14 +71,13 @@ export function Sidebar() {
     }
   };
 
-  onMount(() => {
+  onSettled(() => {
     document.addEventListener("click", handleDocClick);
     document.addEventListener("keydown", handleDocKey);
-  });
-
-  onCleanup(() => {
-    document.removeEventListener("click", handleDocClick);
-    document.removeEventListener("keydown", handleDocKey);
+    return () => {
+      document.removeEventListener("click", handleDocClick);
+      document.removeEventListener("keydown", handleDocKey);
+    };
   });
 
   const handleDbOpen = async () => {
@@ -139,8 +137,7 @@ export function Sidebar() {
 
       <div class="sidebar-group">
         <button
-          class="nav-row"
-          classList={{ active: state.filter.collection.type === "all" }}
+          class={["nav-row", { active: state.filter.collection.type === "all" }]}
           data-collection="all"
           type="button"
           onClick={() => selectCollection({ type: "all" })}
@@ -155,11 +152,13 @@ export function Sidebar() {
         </button>
 
         <button
-          class="nav-row"
-          classList={{
-            active: state.filter.collection.type === "unfiled",
-            "drop-target": unfiledDrop(),
-          }}
+          class={[
+            "nav-row",
+            {
+              active: state.filter.collection.type === "unfiled",
+              "drop-target": unfiledDrop(),
+            },
+          ]}
           data-collection="unfiled"
           type="button"
           onClick={() => selectCollection({ type: "unfiled" })}
@@ -174,7 +173,9 @@ export function Sidebar() {
             e.preventDefault();
             setUnfiledDrop(false);
             const draggedBm = state.draggingBookmarkId;
-            setState("draggingBookmarkId", null);
+            setState((d) => {
+              d.draggingBookmarkId = null;
+            });
             if (draggedBm != null) {
               try {
                 await tauri.moveBookmarkToFolder(draggedBm, null);
@@ -196,8 +197,7 @@ export function Sidebar() {
         </button>
 
         <button
-          class="nav-row"
-          classList={{ active: state.filter.collection.type === "untagged" }}
+          class={["nav-row", { active: state.filter.collection.type === "untagged" }]}
           data-collection="untagged"
           type="button"
           onClick={() => selectCollection({ type: "untagged" })}
@@ -212,8 +212,7 @@ export function Sidebar() {
         </button>
 
         <button
-          class="nav-row"
-          classList={{ active: state.filter.collection.type === "recent" }}
+          class={["nav-row", { active: state.filter.collection.type === "recent" }]}
           data-collection="recent"
           type="button"
           onClick={() => selectCollection({ type: "recent" })}
@@ -228,8 +227,7 @@ export function Sidebar() {
         </button>
 
         <button
-          class="nav-row"
-          classList={{ active: state.filter.collection.type === "trash" }}
+          class={["nav-row", { active: state.filter.collection.type === "trash" }]}
           data-collection="trash"
           type="button"
           onClick={() => selectCollection({ type: "trash" })}
@@ -247,8 +245,7 @@ export function Sidebar() {
       <section class="sidebar-section">
         {/* biome-ignore lint/a11y/noStaticElementInteractions: folder drop target header */}
         <div
-          class="section-header-row"
-          classList={{ "drop-target": headerDrop() }}
+          class={["section-header-row", { "drop-target": headerDrop() }]}
           onDragOver={(e) => {
             if (state.draggingFolderId != null) {
               e.preventDefault();
@@ -260,7 +257,9 @@ export function Sidebar() {
             e.preventDefault();
             setHeaderDrop(false);
             const draggedFolder = state.draggingFolderId;
-            setState("draggingFolderId", null);
+            setState((d) => {
+              d.draggingFolderId = null;
+            });
             if (draggedFolder != null) {
               try {
                 await tauri.moveFolder(draggedFolder, null);
@@ -280,11 +279,11 @@ export function Sidebar() {
             title="New folder"
             aria-label="New folder"
             onClick={() =>
-              setState({
-                renamingFolderId: null,
-                deletingFolderId: null,
-                movingFolderId: null,
-                creatingFolder: true,
+              setState((d) => {
+                d.renamingFolderId = null;
+                d.deletingFolderId = null;
+                d.movingFolderId = null;
+                d.creatingFolder = true;
               })
             }
           >
@@ -304,12 +303,16 @@ export function Sidebar() {
                   e.preventDefault();
                   const name = e.currentTarget.value.trim();
                   if (!name) {
-                    setState("creatingFolder", false);
+                    setState((d) => {
+                      d.creatingFolder = false;
+                    });
                     return;
                   }
                   try {
                     await tauri.createFolder(null, name);
-                    setState("creatingFolder", false);
+                    setState((d) => {
+                      d.creatingFolder = false;
+                    });
                     setStatus(`Created folder "${name}"`);
                     await reloadAll();
                   } catch (err) {
@@ -317,10 +320,16 @@ export function Sidebar() {
                   }
                 } else if (e.key === "Escape") {
                   e.preventDefault();
-                  setState("creatingFolder", false);
+                  setState((d) => {
+                    d.creatingFolder = false;
+                  });
                 }
               }}
-              onBlur={() => setState("creatingFolder", false)}
+              onBlur={() =>
+                setState((d) => {
+                  d.creatingFolder = false;
+                })
+              }
             />
           </Show>
 
@@ -348,8 +357,7 @@ export function Sidebar() {
               return (
                 <button
                   type="button"
-                  class="sidebar-tag-pill"
-                  classList={{ active: active() }}
+                  class={["sidebar-tag-pill", { active: active() }]}
                   onClick={() => toggleTagFilter(t.name)}
                 >
                   <span class="nav-label">{t.name}</span>
@@ -434,7 +442,7 @@ export function Sidebar() {
             class="db-trigger"
             type="button"
             aria-haspopup="menu"
-            aria-expanded={dbMenuOpen()}
+            aria-expanded={dbMenuOpen() ? "true" : "false"}
             title="Database options"
             onClick={(e) => {
               e.stopPropagation();
@@ -518,7 +526,9 @@ function FolderTreeItem(props: {
   const cancelRename = () => {
     if (committed) return;
     committed = true;
-    setState("renamingFolderId", null);
+    setState((d) => {
+      d.renamingFolderId = null;
+    });
   };
 
   return (
@@ -527,22 +537,26 @@ function FolderTreeItem(props: {
         when={state.renamingFolderId === props.folder.id}
         fallback={
           <div
-            class="nav-row"
-            classList={{ active: props.active, "drop-target": props.dropTarget }}
+            class={["nav-row", { active: props.active, "drop-target": props.dropTarget }]}
             role="treeitem"
-            aria-selected={props.active}
-            tabIndex={0}
-            draggable={true}
+            aria-selected={props.active ? "true" : "false"}
+            tabindex={0}
+            draggable="true"
             style={{ "padding-left": `${8 + props.folder.depth * 12}px` }}
             onDragStart={(e) => {
-              setState({ draggingFolderId: props.folder.id, draggingBookmarkId: null });
+              setState((d) => {
+                d.draggingFolderId = props.folder.id;
+                d.draggingBookmarkId = null;
+              });
               if (e.dataTransfer) {
                 e.dataTransfer.effectAllowed = "move";
                 e.dataTransfer.setData("application/x-bookmarks-folder", String(props.folder.id));
               }
             }}
             onDragEnd={() => {
-              setState("draggingFolderId", null);
+              setState((d) => {
+                d.draggingFolderId = null;
+              });
               props.onSetDrop(false);
             }}
             onDragOver={(e) => {
@@ -564,7 +578,10 @@ function FolderTreeItem(props: {
               props.onSetDrop(false);
               const draggedBm = state.draggingBookmarkId;
               const draggedFolder = state.draggingFolderId;
-              setState({ draggingBookmarkId: null, draggingFolderId: null });
+              setState((d) => {
+                d.draggingBookmarkId = null;
+                d.draggingFolderId = null;
+              });
 
               if (draggedBm != null) {
                 try {
@@ -619,11 +636,11 @@ function FolderTreeItem(props: {
                 aria-label={`Move ${props.folder.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setState({
-                    renamingFolderId: null,
-                    deletingFolderId: null,
-                    movingFolderId:
-                      state.movingFolderId === props.folder.id ? null : props.folder.id,
+                  setState((d) => {
+                    d.renamingFolderId = null;
+                    d.deletingFolderId = null;
+                    d.movingFolderId =
+                      state.movingFolderId === props.folder.id ? null : props.folder.id;
                   });
                 }}
               >
@@ -636,10 +653,10 @@ function FolderTreeItem(props: {
                 aria-label={`Rename ${props.folder.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setState({
-                    deletingFolderId: null,
-                    movingFolderId: null,
-                    renamingFolderId: props.folder.id,
+                  setState((d) => {
+                    d.deletingFolderId = null;
+                    d.movingFolderId = null;
+                    d.renamingFolderId = props.folder.id;
                   });
                 }}
               >
@@ -652,11 +669,11 @@ function FolderTreeItem(props: {
                 aria-label={`Delete ${props.folder.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setState({
-                    renamingFolderId: null,
-                    movingFolderId: null,
-                    deletingFolderId:
-                      state.deletingFolderId === props.folder.id ? null : props.folder.id,
+                  setState((d) => {
+                    d.renamingFolderId = null;
+                    d.movingFolderId = null;
+                    d.deletingFolderId =
+                      state.deletingFolderId === props.folder.id ? null : props.folder.id;
                   });
                 }}
               >
@@ -691,11 +708,15 @@ function FolderTreeItem(props: {
               committed = true;
               try {
                 await tauri.renameFolder(props.folder.id, name);
-                setState("renamingFolderId", null);
+                setState((d) => {
+                  d.renamingFolderId = null;
+                });
                 setStatus(`Renamed folder to "${name}"`);
                 await reloadAll();
               } catch (err) {
-                setState("renamingFolderId", null);
+                setState((d) => {
+                  d.renamingFolderId = null;
+                });
                 setStatus(`Rename failed: ${err}`);
               }
             } else if (e.key === "Escape") {
@@ -727,7 +748,9 @@ function FolderTreeItem(props: {
                 const newParentId = moveSelectRef?.value ? Number(moveSelectRef.value) : null;
                 try {
                   await tauri.moveFolder(props.folder.id, newParentId);
-                  setState("movingFolderId", null);
+                  setState((d) => {
+                    d.movingFolderId = null;
+                  });
                   if (newParentId != null) expandFolder(newParentId);
                   setStatus(`Moved folder "${props.folder.name}"`);
                   await reloadAll();
@@ -738,7 +761,15 @@ function FolderTreeItem(props: {
             >
               Move
             </button>
-            <button type="button" class="btn-link" onClick={() => setState("movingFolderId", null)}>
+            <button
+              type="button"
+              class="btn-link"
+              onClick={() =>
+                setState((d) => {
+                  d.movingFolderId = null;
+                })
+              }
+            >
               Cancel
             </button>
           </div>
@@ -753,7 +784,9 @@ function FolderTreeItem(props: {
             onClick={async () => {
               try {
                 await tauri.deleteFolder(props.folder.id, false);
-                setState("deletingFolderId", null);
+                setState((d) => {
+                  d.deletingFolderId = null;
+                });
                 if (
                   state.filter.collection.type === "folder" &&
                   state.filter.collection.value === props.folder.id
@@ -775,7 +808,9 @@ function FolderTreeItem(props: {
             onClick={async () => {
               try {
                 const removed = await tauri.deleteFolder(props.folder.id, true);
-                setState("deletingFolderId", null);
+                setState((d) => {
+                  d.deletingFolderId = null;
+                });
                 if (state.filter.collection.type === "folder") {
                   setCollectionFilter({ type: "all" });
                 }
@@ -788,7 +823,15 @@ function FolderTreeItem(props: {
           >
             Delete all
           </button>
-          <button type="button" class="btn-link" onClick={() => setState("deletingFolderId", null)}>
+          <button
+            type="button"
+            class="btn-link"
+            onClick={() =>
+              setState((d) => {
+                d.deletingFolderId = null;
+              })
+            }
+          >
             Cancel
           </button>
         </div>

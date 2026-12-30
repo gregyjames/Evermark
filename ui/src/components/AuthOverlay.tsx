@@ -24,21 +24,23 @@ export function AuthOverlay() {
   const [error, setError] = createSignal("");
   const [submitting, setSubmitting] = createSignal(false);
 
-  createEffect(() => {
-    const mode = authMode();
-    if (!mode) return;
-    setCurrentPass("");
-    setPass("");
-    setPassConfirm("");
-    setError("");
-    setTimeout(() => {
-      if (mode === "change") {
-        currentPassRef?.focus();
-      } else {
-        passRef?.focus();
-      }
-    }, 0);
-  });
+  createEffect(
+    () => authMode(),
+    (mode) => {
+      if (!mode) return;
+      setCurrentPass("");
+      setPass("");
+      setPassConfirm("");
+      setError("");
+      setTimeout(() => {
+        if (mode === "change") {
+          currentPassRef?.focus();
+        } else {
+          passRef?.focus();
+        }
+      }, 0);
+    },
+  );
 
   const title = () => {
     switch (authMode()) {
@@ -160,8 +162,7 @@ export function AuthOverlay() {
 
         <div
           id="auth-current-pass-wrap"
-          class="field-group"
-          classList={{ hidden: authMode() !== "change" }}
+          class={["field-group", { hidden: authMode() !== "change" }]}
         >
           <label class="field-label" for="auth-current-pass">
             CURRENT PASSPHRASE
@@ -195,8 +196,7 @@ export function AuthOverlay() {
 
         <div
           id="auth-pass-confirm-wrap"
-          class="field-group"
-          classList={{ hidden: authMode() !== "encrypt" && authMode() !== "change" }}
+          class={["field-group", { hidden: authMode() !== "encrypt" && authMode() !== "change" }]}
         >
           <label class="field-label" for="auth-pass-confirm">
             CONFIRM PASSPHRASE
@@ -211,15 +211,14 @@ export function AuthOverlay() {
           />
         </div>
 
-        <div id="auth-error" class="field-error" classList={{ hidden: !error() }} role="alert">
+        <div id="auth-error" class={["field-error", { hidden: !error() }]} role="alert">
           {error()}
         </div>
 
         <div class="auth-actions">
           <button
             id="btn-auth-open-other"
-            class="btn-link"
-            classList={{ hidden: authMode() !== "unlock" }}
+            class={["btn-link", { hidden: authMode() !== "unlock" }]}
             type="button"
             onClick={async () => {
               try {
@@ -234,8 +233,7 @@ export function AuthOverlay() {
           </button>
           <button
             id="btn-auth-cancel"
-            class="btn btn-ghost"
-            classList={{ hidden: authMode() === "unlock" }}
+            class={["btn btn-ghost", { hidden: authMode() === "unlock" }]}
             type="button"
             onClick={closeAuthDialog}
           >

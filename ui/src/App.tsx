@@ -1,4 +1,4 @@
-import { createEffect, lazy, onCleanup, onMount, Show, Suspense } from "solid-js";
+import { createEffect, Loading, lazy, onSettled, Show } from "solid-js";
 import { AuthOverlay } from "./components/AuthOverlay";
 import { BookmarkList } from "./components/BookmarkList";
 import { Inspector } from "./components/Inspector";
@@ -74,25 +74,30 @@ export function App() {
   let dragDepth = 0;
   let activityThrottled = 0;
 
-  createEffect(() => {
-    syncSylvaBackdrop(sylvaRef ?? null, welcomeOpen(), authMode() != null);
-  });
+  createEffect(
+    () => ({ welcome: welcomeOpen(), auth: authMode() != null }),
+    (v) => {
+      syncSylvaBackdrop(sylvaRef ?? null, v.welcome, v.auth);
+    },
+  );
 
-  createEffect(() => {
-    const seq = scrollSelectedSeq();
-    if (seq === 0) return;
-    requestAnimationFrame(() => {
-      if (!listContainerRef || state.selectedIndex < 0) return;
-      const target = computeScrollTopForIndex(
-        state.selectedIndex,
-        listContainerRef.scrollTop,
-        listContainerRef.clientHeight,
-      );
-      if (target != null) listContainerRef.scrollTop = target;
-    });
-  });
+  createEffect(
+    () => scrollSelectedSeq(),
+    (seq) => {
+      if (seq === 0) return;
+      requestAnimationFrame(() => {
+        if (!listContainerRef || state.selectedIndex < 0) return;
+        const target = computeScrollTopForIndex(
+          state.selectedIndex,
+          listContainerRef.scrollTop,
+          listContainerRef.clientHeight,
+        );
+        if (target != null) listContainerRef.scrollTop = target;
+      });
+    },
+  );
 
-  onMount(() => {
+  onSettled(() => {
     applyThemeMode(themeMode());
     applyPlatformAdjustments();
 
@@ -161,11 +166,16 @@ export function App() {
       }
       if (e.key === "Escape") {
         if (state.iconPopoverOpen || state.coverPopoverOpen) {
-          setState({ iconPopoverOpen: false, coverPopoverOpen: false });
+          setState((d) => {
+            d.iconPopoverOpen = false;
+            d.coverPopoverOpen = false;
+          });
         } else if (inInput && document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         } else if (state.inspectorMode === "create") {
-          setState("inspectorMode", "closed");
+          setState((d) => {
+            d.inspectorMode = "closed";
+          });
         } else {
           clearFilters();
         }
@@ -207,7 +217,9 @@ export function App() {
           resetDeleteConfirm();
           const next = Math.min(state.selectedIndex + 1, state.bookmarks.length - 1);
           if (next !== state.selectedIndex) clearNavHistory();
-          setState("selectedIndex", next);
+          setState((d) => {
+            d.selectedIndex = next;
+          });
           scrollRowIntoView(next);
         }
       } else if (e.key === "ArrowUp" || e.key === "k") {
@@ -216,7 +228,9 @@ export function App() {
           resetDeleteConfirm();
           const next = Math.max(state.selectedIndex - 1, 0);
           if (next !== state.selectedIndex) clearNavHistory();
-          setState("selectedIndex", next);
+          setState((d) => {
+            d.selectedIndex = next;
+          });
           scrollRowIntoView(next);
         }
       } else if (e.key.toLowerCase() === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -230,9 +244,9 @@ export function App() {
         if (bm) void openUrl(bm.url);
       } else if (e.key === " " || e.key.toLowerCase() === "e") {
         e.preventDefault();
-        setState({
-          inspectorMode: state.inspectorMode === "edit" ? "closed" : "edit",
-          iconPopoverOpen: false,
+        setState((d) => {
+          d.inspectorMode = d.inspectorMode === "edit" ? "closed" : "edit";
+          d.iconPopoverOpen = false;
         });
         resetDeleteConfirm();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
@@ -312,7 +326,7 @@ export function App() {
 
     initVaultOnLoad().catch((err) => setStatus(`Load error: ${err}`));
 
-    onCleanup(() => {
+    return () => {
       document.removeEventListener("visibilitychange", handleVisibility);
       document.removeEventListener("keydown", handleKeyDown);
       for (const evt of activityEvents) {
@@ -322,7 +336,7 @@ export function App() {
       window.removeEventListener("dragover", handleDragOver);
       window.removeEventListener("dragleave", handleDragLeave);
       window.removeEventListener("drop", handleDrop);
-    });
+    };
   });
 
   return (
@@ -348,8 +362,7 @@ export function App() {
             </div>
             <footer
               id="status-bar"
-              class="status-bar"
-              classList={{ hidden: !activeStatusMessage() }}
+              class={["status-bar", { hidden: !activeStatusMessage() }]}
               role="status"
               aria-live="polite"
             >
@@ -381,14 +394,14 @@ export function App() {
         <AuthOverlay />
       </Show>
       <Show when={isNotesModalVisible()}>
-        <Suspense>
+        <Loading>
           <NotesModal />
-        </Suspense>
+        </Loading>
       </Show>
       <Show when={graphModalOpen()}>
-        <Suspense>
+        <Loading>
           <NeighborhoodGraphModal />
-        </Suspense>
+        </Loading>
       </Show>
       <SettingsModal />
       <ShortcutsModal />

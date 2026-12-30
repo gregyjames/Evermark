@@ -1,5 +1,4 @@
-import { batch, createSignal } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createSignal, createStore, flush, reconcile } from "solid-js";
 import { loadRecentDbs, RECENT_DBS_KEY, recordRecentDb, removeRecentDbEntry } from "./recents";
 import { tauri } from "./tauri";
 import type {
@@ -225,11 +224,15 @@ export function resetDeleteConfirm(): void {
     clearTimeout(deleteConfirmTimer);
     deleteConfirmTimer = null;
   }
-  setState("confirmingDeleteId", null);
+  setState((d) => {
+    d.confirmingDeleteId = null;
+  });
 }
 
 export function armDeleteConfirm(bookmarkId: number): void {
-  setState("confirmingDeleteId", bookmarkId);
+  setState((d) => {
+    d.confirmingDeleteId = bookmarkId;
+  });
   if (deleteConfirmTimer != null) clearTimeout(deleteConfirmTimer);
   deleteConfirmTimer = setTimeout(resetDeleteConfirm, 3000);
 }
@@ -242,16 +245,16 @@ export function isNotesModalVisible(): boolean {
   return notesModalOpen() && (state.inspectorMode === "create" || selectedBookmark() != null);
 }
 
-function clampSelection(): void {
-  if (state.bookmarks.length === 0) {
-    setState("selectedIndex", -1);
-    if (state.inspectorMode !== "create") {
+function clampSelection(d: ReactiveStore): void {
+  if (d.bookmarks.length === 0) {
+    d.selectedIndex = -1;
+    if (d.inspectorMode !== "create") {
       setNotesModalOpen(false);
     }
-  } else if (state.selectedIndex >= state.bookmarks.length) {
-    setState("selectedIndex", state.bookmarks.length - 1);
-  } else if (state.selectedIndex < 0) {
-    setState("selectedIndex", 0);
+  } else if (d.selectedIndex >= d.bookmarks.length) {
+    d.selectedIndex = d.bookmarks.length - 1;
+  } else if (d.selectedIndex < 0) {
+    d.selectedIndex = 0;
   }
 }
 
@@ -266,24 +269,22 @@ export async function loadOverview(): Promise<void> {
   const seq = ++overviewSeq;
   const data = await tauri.getOverview();
   if (seq !== overviewSeq || dbInfo()?.locked) return;
-  batch(() => {
-    setState({
-      totalCount: data.totalCount,
-      unfiledCount: data.unfiledCount ?? 0,
-      untaggedCount: data.untaggedCount,
-      trashCount: data.trashCount ?? 0,
-    });
-    setState("folders", reconcile(data.folders, { key: "id" }));
-    setState("tags", reconcile(data.tags, { key: "id" }));
-
-    if (expandedFolders().size === 0) {
-      const next = new Set<number>();
-      for (const f of data.folders) {
-        if (f.parentId == null) next.add(f.id);
-      }
-      setExpandedFolders(next);
-    }
+  setState((d) => {
+    d.totalCount = data.totalCount;
+    d.unfiledCount = data.unfiledCount ?? 0;
+    d.untaggedCount = data.untaggedCount;
+    d.trashCount = data.trashCount ?? 0;
+    reconcile(data.folders, "id")(d.folders);
+    reconcile(data.tags, "id")(d.tags);
   });
+
+  if (expandedFolders().size === 0) {
+    const next = new Set<number>();
+    for (const f of data.folders) {
+      if (f.parentId == null) next.add(f.id);
+    }
+    setExpandedFolders(next);
+  }
 }
 
 export function toggleExpandedFolder(folderId: number): void {
@@ -310,16 +311,19 @@ export function expandFolder(folderId: number): void {
 export async function refreshBookmarks(): Promise<void> {
   cancelSearchDebounce();
   const seq = ++refreshSeq;
+  flush();
   const rows = await tauri.queryBookmarks(state.filter);
   if (seq !== refreshSeq || dbInfo()?.locked) return;
-  batch(() => {
-    setState("bookmarks", reconcile(rows, { key: "id" }));
-    clampSelection();
+  setState((d) => {
+    reconcile(rows, "id")(d.bookmarks);
+    clampSelection(d);
   });
 }
 
 export function scheduleSearchRefresh(query: string): void {
-  setState("filter", "query", query);
+  setState((d) => {
+    d.filter.query = query;
+  });
   cancelSearchDebounce();
   if (query === "") {
     void refreshBookmarks();
@@ -332,44 +336,52 @@ export function scheduleSearchRefresh(query: string): void {
 }
 
 export function bumpDbGeneration(): void {
-  setState("dbGeneration", (g) => g + 1);
+  setState((d) => {
+    d.dbGeneration += 1;
+  });
   clearThumbnailCache();
 }
 
 export async function reloadAll(): Promise<void> {
   cancelSearchDebounce();
   const seq = ++refreshSeq;
+  flush();
   const [, rows] = await Promise.all([loadOverview(), tauri.queryBookmarks(state.filter)]);
   if (seq !== refreshSeq || dbInfo()?.locked) return;
-  batch(() => {
-    setState("bookmarks", reconcile(rows, { key: "id" }));
-    clampSelection();
+  setState((d) => {
+    reconcile(rows, "id")(d.bookmarks);
+    clampSelection(d);
   });
 }
 
 export function toggleTagFilter(tag: string): void {
   clearNavHistory();
   const idx = state.filter.tags.findIndex((t) => t.toLowerCase() === tag.toLowerCase());
-  if (idx >= 0) {
-    setState("filter", "tags", (tags) => tags.filter((_, i) => i !== idx));
-  } else {
-    setState("filter", "tags", (tags) => [...tags, tag]);
-  }
+  setState((d) => {
+    if (idx >= 0) {
+      d.filter.tags.splice(idx, 1);
+    } else {
+      d.filter.tags.push(tag);
+    }
+  });
   void refreshBookmarks();
 }
 
 export function setCollectionFilter(col: CollectionFilter): void {
   clearNavHistory();
-  setState("filter", "collection", reconcile(col));
+  setState((d) => {
+    reconcile(col)(d.filter.collection);
+  });
 }
 
 export function clearFilters(): void {
   clearNavHistory();
   setRelatedToTitle(null);
-  setState(
-    "filter",
-    reconcile({ collection: { type: "all" }, query: "", tags: [], domain: null, relatedTo: null }),
-  );
+  setState((d) => {
+    reconcile({ collection: { type: "all" }, query: "", tags: [], domain: null, relatedTo: null })(
+      d.filter,
+    );
+  });
   void refreshBookmarks();
 }
 
@@ -382,29 +394,34 @@ export async function filterRelatedTo(bm: {
   const seq = ++navJumpSeq;
   const reqSession = state.dbSession;
   setRelatedToTitle(bm.title.trim() || bm.url);
-  setState(
-    "filter",
+  setState((d) => {
     reconcile({
       collection: { type: "all" },
       query: "",
       tags: [],
       domain: null,
       relatedTo: bm.id,
-    }),
-  );
+    })(d.filter);
+  });
   await refreshBookmarks();
+  flush();
   if (seq !== navJumpSeq || state.dbSession !== reqSession || state.filter.relatedTo !== bm.id) {
     return;
   }
   const idx = state.bookmarks.findIndex((b) => b.id === bm.id);
   if (idx >= 0) {
-    setState({ selectedIndex: idx, inspectorMode: "edit" });
+    setState((d) => {
+      d.selectedIndex = idx;
+      d.inspectorMode = "edit";
+    });
   }
 }
 
 export function clearRelatedToFilter(): void {
   setRelatedToTitle(null);
-  setState("filter", "relatedTo", null);
+  setState((d) => {
+    d.filter.relatedTo = null;
+  });
   void refreshBookmarks();
 }
 
@@ -412,11 +429,11 @@ export function openCreateMode(): void {
   clearNavHistory();
   const defaultFolderId =
     state.filter.collection.type === "folder" ? state.filter.collection.value : null;
-  setState({
-    inspectorMode: "create",
-    iconPopoverOpen: false,
-    coverPopoverOpen: false,
-    draft: {
+  setState((d) => {
+    d.inspectorMode = "create";
+    d.iconPopoverOpen = false;
+    d.coverPopoverOpen = false;
+    d.draft = {
       title: "",
       url: "",
       folderId: defaultFolderId,
@@ -424,7 +441,7 @@ export function openCreateMode(): void {
       iconUri: null,
       thumbnailUri: null,
       tags: [],
-    },
+    };
   });
   resetDeleteConfirm();
 }
@@ -475,10 +492,10 @@ export async function jumpToBookmark(
   const reqSession = state.dbSession;
 
   if (fromId === targetId) {
-    setState({
-      inspectorMode: "edit",
-      iconPopoverOpen: false,
-      coverPopoverOpen: false,
+    setState((d) => {
+      d.inspectorMode = "edit";
+      d.iconPopoverOpen = false;
+      d.coverPopoverOpen = false;
     });
     setScrollSelectedSeq((s) => s + 1);
     return "ok";
@@ -487,16 +504,15 @@ export async function jumpToBookmark(
   let idx = state.bookmarks.findIndex((b) => b.id === targetId);
   if (idx < 0) {
     setRelatedToTitle(null);
-    setState(
-      "filter",
+    setState((d) => {
       reconcile({
         collection: { type: "all" },
         query: "",
         tags: [],
         domain: null,
         relatedTo: null,
-      }),
-    );
+      })(d.filter);
+    });
     try {
       await refreshBookmarks();
     } catch (err) {
@@ -505,6 +521,7 @@ export async function jumpToBookmark(
       }
       return "aborted";
     }
+    flush();
     if (seq !== navJumpSeq || state.dbSession !== reqSession) return "aborted";
     idx = state.bookmarks.findIndex((b) => b.id === targetId);
   }
@@ -519,16 +536,14 @@ export async function jumpToBookmark(
     setNavForwardStack([]);
   }
 
-  batch(() => {
-    setState({
-      selectedIndex: idx,
-      inspectorMode: "edit",
-      iconPopoverOpen: false,
-      coverPopoverOpen: false,
-    });
-    resetDeleteConfirm();
-    setScrollSelectedSeq((s) => s + 1);
+  setState((d) => {
+    d.selectedIndex = idx;
+    d.inspectorMode = "edit";
+    d.iconPopoverOpen = false;
+    d.coverPopoverOpen = false;
   });
+  resetDeleteConfirm();
+  setScrollSelectedSeq((s) => s + 1);
   if (options?.recordHistory !== false && fromId != null) {
     setStatus(`Opened linked bookmark · ${MOD_KEY}[ to go back`);
   }
@@ -586,32 +601,28 @@ export function clearUiForLock(): void {
   setGraphModalOpen(false);
   setGraphCenterId(null);
   setRelatedToTitle(null);
-  setState("dbSession", (s) => s + 1);
-  setState({
-    totalCount: 0,
-    unfiledCount: 0,
-    untaggedCount: 0,
-    trashCount: 0,
-    folders: [],
-    tags: [],
-    bookmarks: [],
-    inspectorMode: "closed",
-    selectedIndex: -1,
+  setState((d) => {
+    d.dbSession += 1;
+    d.totalCount = 0;
+    d.unfiledCount = 0;
+    d.untaggedCount = 0;
+    d.trashCount = 0;
+    d.folders = [];
+    d.tags = [];
+    d.bookmarks = [];
+    d.inspectorMode = "closed";
+    d.selectedIndex = -1;
   });
 }
 
 export function openAuthDialog(mode: AuthMode, descOverride: string | null = null): void {
-  batch(() => {
-    setAuthDescOverride(descOverride);
-    setAuthMode(mode);
-  });
+  setAuthDescOverride(descOverride);
+  setAuthMode(mode);
 }
 
 export function closeAuthDialog(): void {
-  batch(() => {
-    setAuthMode(null);
-    setAuthDescOverride(null);
-  });
+  setAuthMode(null);
+  setAuthDescOverride(null);
 }
 
 export function removeRecentDb(path: string): void {
@@ -624,54 +635,47 @@ export function clearRecentDbs(): void {
 }
 
 export async function onDatabaseSwitched(info: DbInfo, verb: string): Promise<void> {
-  batch(() => {
-    setRecentDbs(recordRecentDb(info));
-    setRelatedToTitle(null);
-    setGraphModalOpen(false);
-    setGraphCenterId(null);
-    setState(
-      "filter",
-      reconcile({
-        collection: { type: "all" },
-        query: "",
-        tags: [],
-        domain: null,
-        relatedTo: null,
-      }),
-    );
-    setState({
-      inspectorMode: "closed",
-      iconPopoverOpen: false,
-      coverPopoverOpen: false,
-      selectedIndex: 0,
-    });
-    setExpandedFolders(new Set<number>());
-    clearNavHistory();
-    setNotesModalOpen(false);
-    setState("dbSession", (s) => s + 1);
-    bumpDbGeneration();
-    resetDeleteConfirm();
-    setFlushError(null);
-    setDbInfo(info);
-    setWelcomeOpen(false);
-    if (info.locked) {
-      clearUiForLock();
-      openAuthDialog("unlock");
-    } else {
-      closeAuthDialog();
-    }
+  setRecentDbs(recordRecentDb(info));
+  setRelatedToTitle(null);
+  setGraphModalOpen(false);
+  setGraphCenterId(null);
+  setState((d) => {
+    reconcile({
+      collection: { type: "all" },
+      query: "",
+      tags: [],
+      domain: null,
+      relatedTo: null,
+    })(d.filter);
+    d.inspectorMode = "closed";
+    d.iconPopoverOpen = false;
+    d.coverPopoverOpen = false;
+    d.selectedIndex = 0;
+    d.dbSession += 1;
   });
+  setExpandedFolders(new Set<number>());
+  clearNavHistory();
+  setNotesModalOpen(false);
+  bumpDbGeneration();
+  resetDeleteConfirm();
+  setFlushError(null);
+  setDbInfo(info);
+  setWelcomeOpen(false);
+  if (info.locked) {
+    clearUiForLock();
+    openAuthDialog("unlock");
+  } else {
+    closeAuthDialog();
+  }
   if (info.locked) return;
   await reloadAll();
   setStatus(`${verb} ${info.name}`);
 }
 
 export function applyLockedVault(info: DbInfo, reason?: string): void {
-  batch(() => {
-    setDbInfo(info);
-    clearUiForLock();
-    openAuthDialog("unlock", reason ?? null);
-  });
+  setDbInfo(info);
+  clearUiForLock();
+  openAuthDialog("unlock", reason ?? null);
 }
 
 export async function lockVault(reason?: string): Promise<void> {
@@ -701,12 +705,10 @@ let settingsRev = 0;
 let settingsSaveChain: Promise<void> = Promise.resolve();
 
 function applySettingsToUi(s: AppSettings): void {
-  batch(() => {
-    setAppSettings(s);
-    setAutoLockMinutes(s.autoLockMinutes);
-    localStorage.setItem(AUTO_LOCK_KEY, String(s.autoLockMinutes));
-    applyThemeMode(s.theme);
-  });
+  setAppSettings(s);
+  setAutoLockMinutes(s.autoLockMinutes);
+  localStorage.setItem(AUTO_LOCK_KEY, String(s.autoLockMinutes));
+  applyThemeMode(s.theme);
 }
 
 export async function loadSettings(): Promise<void> {
@@ -773,18 +775,14 @@ export function cycleTheme(): void {
 export async function initVaultOnLoad(): Promise<void> {
   const info = await tauri.getDbInfo();
   if (!info.opened) {
-    batch(() => {
-      setDbInfo(info);
-      clearUiForLock();
-      setRecentDbs(loadRecentDbs());
-      setWelcomeOpen(true);
-    });
+    setDbInfo(info);
+    clearUiForLock();
+    setRecentDbs(loadRecentDbs());
+    setWelcomeOpen(true);
   } else if (info.locked) {
-    batch(() => {
-      setDbInfo(info);
-      clearUiForLock();
-      openAuthDialog("unlock");
-    });
+    setDbInfo(info);
+    clearUiForLock();
+    openAuthDialog("unlock");
   } else {
     setDbInfo(info);
     bumpDbGeneration();

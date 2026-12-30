@@ -10,7 +10,7 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "jsx": "preserve",
-    "jsxImportSource": "solid-js"
+    "jsxImportSource": "@solidjs/web"
   },
   "include": ["ui/src/**/*.ts", "ui/src/**/*.tsx", "vite.config.ts"]
 }

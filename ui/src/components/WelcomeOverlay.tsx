@@ -85,8 +85,7 @@ export function WelcomeOverlay() {
             </div>
             <div
               id="welcome-error"
-              class="field-error"
-              classList={{ hidden: !welcomeError() }}
+              class={["field-error", { hidden: !welcomeError() }]}
               role="alert"
             >
               {welcomeError()}
@@ -99,8 +98,7 @@ export function WelcomeOverlay() {
                 <span class="title-4">Recent libraries</span>
                 <button
                   id="btn-clear-recents"
-                  class="welcome-clear-btn caption-4"
-                  classList={{ hidden: recentDbs().length === 0 }}
+                  class={["welcome-clear-btn caption-4", { hidden: recentDbs().length === 0 }]}
                   type="button"
                   onClick={clearRecentDbs}
                 >
@@ -124,7 +122,7 @@ export function WelcomeOverlay() {
                       <div
                         class="welcome-recent-row"
                         role="button"
-                        tabIndex={0}
+                        tabindex={0}
                         onClick={openItem}
                         onPointerEnter={cueWelcomePulse}
                         onKeyDown={(e) => {
@@ -156,8 +154,7 @@ export function WelcomeOverlay() {
               </div>
               <div
                 id="welcome-recents-empty"
-                class="welcome-recents-empty caption-2"
-                classList={{ hidden: recentDbs().length > 0 }}
+                class={["welcome-recents-empty caption-2", { hidden: recentDbs().length > 0 }]}
               >
                 Libraries you open appear here for one click access.
               </div>

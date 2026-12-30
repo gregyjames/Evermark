@@ -80,7 +80,9 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
       chips.push({
         label: `site:${state.filter.domain} ×`,
         onClick: () => {
-          setState("filter", "domain", null);
+          setState((d) => {
+            d.filter.domain = null;
+          });
           void refreshBookmarks();
         },
       });
@@ -96,7 +98,9 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
               .split(/\s+/)
               .filter((t) => t && t.toLowerCase() !== token)
               .join(" ");
-            setState("filter", "query", nextQuery);
+            setState((d) => {
+              d.filter.query = nextQuery;
+            });
             void refreshBookmarks();
           },
         });
@@ -141,12 +145,12 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
           id="btn-inspect"
           class="btn btn-ghost tip-host"
           type="button"
-          aria-pressed={state.inspectorMode === "edit"}
+          aria-pressed={state.inspectorMode === "edit" ? "true" : "false"}
           onClick={() => {
-            setState({
-              inspectorMode: state.inspectorMode === "edit" ? "closed" : "edit",
-              iconPopoverOpen: false,
-              coverPopoverOpen: false,
+            setState((d) => {
+              d.inspectorMode = d.inspectorMode === "edit" ? "closed" : "edit";
+              d.iconPopoverOpen = false;
+              d.coverPopoverOpen = false;
             });
             resetDeleteConfirm();
           }}
@@ -184,8 +188,7 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
       <div class="stage-header">
         <div class="stage-header-text">
           <div
-            class="stage-breadcrumb"
-            classList={{ hidden: !stageMeta().breadcrumb }}
+            class={["stage-breadcrumb", { hidden: !stageMeta().breadcrumb }]}
             id="stage-breadcrumb"
           >
             {stageMeta().breadcrumb}
@@ -223,8 +226,7 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
 
       <section
         id="lens-bar"
-        class="lens-bar"
-        classList={{ hidden: lensChips().length === 0 }}
+        class={["lens-bar", { hidden: lensChips().length === 0 }]}
         aria-label="Active filters"
       >
         <div id="lens-chips" class="lens-chips">
