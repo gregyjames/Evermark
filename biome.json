@@ -8,6 +8,7 @@
       "ui/styles.css",
       "ui/styles/**/*.css",
       "vite.config.ts",
+      "vitest.config.ts",
       "extension/**/*.js",
       "extension/**/*.css",
       "!ui/src/sylva-scene.ts",

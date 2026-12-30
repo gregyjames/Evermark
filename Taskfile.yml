@@ -15,9 +15,9 @@ tasks:
       - bun run lint
 
   ui:test:
-    desc: Run frontend unit tests
+    desc: Run frontend unit and component tests
     cmds:
-      - bun test
+      - bun run test
 
   ui:check:
     desc: Run frontend lint, typecheck, tests, and build
@@ -33,7 +33,7 @@ tasks:
   test:
     desc: Run frontend and Rust unit tests
     cmds:
-      - bun test
+      - bun run test
       - cargo test
 
   check:
