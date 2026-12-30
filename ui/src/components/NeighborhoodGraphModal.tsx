@@ -138,10 +138,14 @@ export function NeighborhoodGraphModal() {
   });
 
   createEffect(
-    () => ({ open: graphModalOpen(), center: graphCenterId() }),
-    ({ open, center }) => {
+    () => ({
+      open: graphModalOpen(),
+      center: graphCenterId(),
+      hasInitialCenter: initialCenterId() != null,
+    }),
+    ({ open, center, hasInitialCenter }) => {
       if (open) {
-        if (center != null && initialCenterId() == null) {
+        if (center != null && !hasInitialCenter) {
           setInitialCenterId(center);
         }
         if (!previousFocus && document.activeElement instanceof HTMLElement) {
@@ -163,8 +167,9 @@ export function NeighborhoodGraphModal() {
       d: depth(),
       gen: state.dbGeneration,
       rev: linksRevision(),
+      session: state.dbSession,
     }),
-    ({ open, center, d }) => {
+    ({ open, center, d, session }) => {
       if (!open || center == null) {
         loadSeq += 1;
         setGraph(null);
@@ -174,7 +179,6 @@ export function NeighborhoodGraphModal() {
         return;
       }
       const seq = ++loadSeq;
-      const reqSession = state.dbSession;
       setGraph(null);
       setHoveredId(null);
       setLoading(true);
@@ -182,13 +186,13 @@ export function NeighborhoodGraphModal() {
       tauri
         .getBookmarkNeighborhood(center, d, 36)
         .then((res) => {
-          if (seq === loadSeq && state.dbSession === reqSession) {
+          if (seq === loadSeq && state.dbSession === session) {
             setGraph(res);
             setLoading(false);
           }
         })
         .catch((err) => {
-          if (seq === loadSeq && state.dbSession === reqSession) {
+          if (seq === loadSeq && state.dbSession === session) {
             setError(String(err));
             setLoading(false);
           }

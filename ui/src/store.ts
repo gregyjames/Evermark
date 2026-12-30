@@ -206,6 +206,11 @@ export function applyFlushStatus(seq: number, err: string | null): boolean {
   return true;
 }
 
+export function resetFlushStatus(): void {
+  lastFlushStatusSeq = 0;
+  setFlushErrorMessage(null);
+}
+
 export function activeStatusMessage(): string | null {
   return flushErrorMessage() ?? statusMessage();
 }
