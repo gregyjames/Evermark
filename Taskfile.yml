@@ -55,6 +55,13 @@ tasks:
     cmds:
       - cargo tauri build
 
+  clean:
+    desc: Remove Rust build artifacts, frontend dist bundle, and packaged extension zips
+    cmds:
+      - cargo clean
+      - rm -rf ui/dist coverage
+      - rm -f "{{.ROOT_DIR}}/{{.OUT_DIR}}/evermark-firefox-extension.zip" "{{.ROOT_DIR}}/{{.OUT_DIR}}/evermark-chrome-extension.zip"
+
   ext:firefox:
     desc: Package Firefox MV3 extension zip
     dir: extension
