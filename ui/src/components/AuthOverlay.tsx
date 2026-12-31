@@ -1,4 +1,5 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { assessPassphrase, MIN_PASSPHRASE_LENGTH, passphraseLength } from "../passphrase";
 import {
   authDescOverride,
   authMode,
@@ -14,6 +15,11 @@ import {
 import { tauri } from "../tauri";
 import { Icon } from "./Icon";
 
+function basename(path: string): string {
+  const parts = path.split(/[/\\]/);
+  return parts[parts.length - 1] || path;
+}
+
 export function AuthOverlay() {
   let currentPassRef: HTMLInputElement | undefined;
   let passRef: HTMLInputElement | undefined;
@@ -21,8 +27,13 @@ export function AuthOverlay() {
   const [currentPass, setCurrentPass] = createSignal("");
   const [pass, setPass] = createSignal("");
   const [passConfirm, setPassConfirm] = createSignal("");
+  const [currentKeyfile, setCurrentKeyfile] = createSignal<string | null>(null);
+  const [keyfile, setKeyfile] = createSignal<string | null>(null);
   const [error, setError] = createSignal("");
   const [submitting, setSubmitting] = createSignal(false);
+
+  const isCreatingPassphrase = () => authMode() === "encrypt" || authMode() === "change";
+  const strength = createMemo(() => assessPassphrase(pass()));
 
   createEffect(
     () => authMode(),
@@ -31,6 +42,8 @@ export function AuthOverlay() {
       setCurrentPass("");
       setPass("");
       setPassConfirm("");
+      setCurrentKeyfile(null);
+      setKeyfile(null);
       setError("");
       setTimeout(() => {
         if (mode === "change") {
@@ -93,7 +106,11 @@ export function AuthOverlay() {
       setError("Enter a passphrase.");
       return;
     }
-    if ((mode === "encrypt" || mode === "change") && passphrase !== passConfirm()) {
+    if (isCreatingPassphrase() && passphraseLength(passphrase) < MIN_PASSPHRASE_LENGTH) {
+      setError(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+      return;
+    }
+    if (isCreatingPassphrase() && passphrase !== passConfirm()) {
       setError("Passphrases do not match.");
       return;
     }
@@ -107,7 +124,7 @@ export function AuthOverlay() {
     setError("");
     try {
       if (mode === "unlock") {
-        const info = await tauri.unlockDatabase(passphrase);
+        const info = await tauri.unlockDatabase(passphrase, keyfile());
         markUserActivity();
         setDbInfo(info);
         bumpDbGeneration();
@@ -115,19 +132,19 @@ export function AuthOverlay() {
         await reloadAll();
         setStatus("Unlocked database");
       } else if (mode === "encrypt") {
-        const info = await tauri.encryptDatabase(passphrase);
+        const info = await tauri.encryptDatabase(passphrase, keyfile());
         markUserActivity();
         setDbInfo(info);
         closeAuthDialog();
         setStatus("Database encrypted");
       } else if (mode === "change") {
-        const info = await tauri.changePassphrase(curr, passphrase);
+        const info = await tauri.changePassphrase(curr, passphrase, currentKeyfile(), keyfile());
         markUserActivity();
         setDbInfo(info);
         closeAuthDialog();
         setStatus("Passphrase updated");
       } else if (mode === "decrypt") {
-        const info = await tauri.decryptDatabase(passphrase);
+        const info = await tauri.decryptDatabase(passphrase, keyfile());
         setDbInfo(info);
         bumpDbGeneration();
         closeAuthDialog();
@@ -138,6 +155,24 @@ export function AuthOverlay() {
       setError(String(err));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePickKeyfile = async (setter: (path: string | null) => void) => {
+    try {
+      const picked = await tauri.pickKeyfile();
+      if (picked) setter(picked);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleGenerateKeyfile = async () => {
+    try {
+      const generated = await tauri.generateKeyfile();
+      if (generated) setKeyfile(generated);
+    } catch (err) {
+      setError(String(err));
     }
   };
 
@@ -187,11 +222,24 @@ export function AuthOverlay() {
             id="auth-pass"
             class="field-input"
             type="password"
-            autocomplete="current-password"
+            autocomplete={isCreatingPassphrase() ? "new-password" : "current-password"}
             required
             value={pass()}
             onInput={(e) => setPass(e.currentTarget.value)}
           />
+          <Show when={isCreatingPassphrase()}>
+            <div id="auth-pass-strength" class="auth-strength">
+              <div class="auth-strength-track" aria-hidden="true">
+                <div
+                  class={`auth-strength-fill is-${strength().level}`}
+                  style={{ width: `${(strength().score / 4) * 100}%` }}
+                />
+              </div>
+              <span class={`auth-strength-text is-${strength().level}`}>
+                {strength().label} · {strength().hint}
+              </span>
+            </div>
+          </Show>
         </div>
 
         <div
@@ -209,6 +257,85 @@ export function AuthOverlay() {
             value={passConfirm()}
             onInput={(e) => setPassConfirm(e.currentTarget.value)}
           />
+        </div>
+
+        <Show when={authMode() === "change"}>
+          <div class="field-group">
+            <span class="field-label">CURRENT KEYFILE (OPTIONAL)</span>
+            <div class="auth-keyfile-row">
+              <span class="auth-keyfile-name" title={currentKeyfile() ?? undefined}>
+                {(() => {
+                  const kf = currentKeyfile();
+                  return kf ? basename(kf) : "None selected";
+                })()}
+              </span>
+              <button
+                id="btn-auth-pick-current-keyfile"
+                class="btn btn-ghost auth-keyfile-btn"
+                type="button"
+                aria-label="Choose current keyfile"
+                onClick={() => void handlePickKeyfile(setCurrentKeyfile)}
+              >
+                Choose…
+              </button>
+              <Show when={currentKeyfile()}>
+                <button
+                  id="btn-auth-clear-current-keyfile"
+                  class="btn-link auth-keyfile-btn"
+                  type="button"
+                  aria-label="Clear current keyfile"
+                  onClick={() => setCurrentKeyfile(null)}
+                >
+                  Clear
+                </button>
+              </Show>
+            </div>
+          </div>
+        </Show>
+
+        <div class="field-group">
+          <span class="field-label">
+            {authMode() === "change" ? "NEW KEYFILE (OPTIONAL)" : "KEYFILE (OPTIONAL)"}
+          </span>
+          <div class="auth-keyfile-row">
+            <span class="auth-keyfile-name" title={keyfile() ?? undefined}>
+              {(() => {
+                const kf = keyfile();
+                return kf ? basename(kf) : "None selected";
+              })()}
+            </span>
+            <button
+              id="btn-auth-pick-keyfile"
+              class="btn btn-ghost auth-keyfile-btn"
+              type="button"
+              aria-label={authMode() === "change" ? "Choose new keyfile" : "Choose keyfile"}
+              onClick={() => void handlePickKeyfile(setKeyfile)}
+            >
+              Choose…
+            </button>
+            <Show when={isCreatingPassphrase()}>
+              <button
+                id="btn-auth-generate-keyfile"
+                class="btn btn-ghost auth-keyfile-btn"
+                type="button"
+                aria-label={authMode() === "change" ? "Generate new keyfile" : "Generate keyfile"}
+                onClick={() => void handleGenerateKeyfile()}
+              >
+                Generate…
+              </button>
+            </Show>
+            <Show when={keyfile()}>
+              <button
+                id="btn-auth-clear-keyfile"
+                class="btn-link auth-keyfile-btn"
+                type="button"
+                aria-label={authMode() === "change" ? "Clear new keyfile" : "Clear keyfile"}
+                onClick={() => setKeyfile(null)}
+              >
+                Clear
+              </button>
+            </Show>
+          </div>
         </div>
 
         <div id="auth-error" class={["field-error", { hidden: !error() }]} role="alert">

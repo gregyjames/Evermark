@@ -33,7 +33,6 @@ pub(crate) enum DbMode {
     },
     EncryptedUnlocked {
         conn: Connection,
-        passphrase: Zeroizing<String>,
         derived_key: crypto::DerivedKey,
     },
     EncryptedLocked,
@@ -126,17 +125,12 @@ impl DbSession {
     pub(crate) fn new_encrypted_for_test(
         path: String,
         conn: Connection,
-        passphrase: &str,
         derived_key: crypto::DerivedKey,
         flush_signal: Arc<FlushSignal>,
     ) -> Self {
         Self {
             path,
-            mode: DbMode::EncryptedUnlocked {
-                conn,
-                passphrase: Zeroizing::new(passphrase.to_string()),
-                derived_key,
-            },
+            mode: DbMode::EncryptedUnlocked { conn, derived_key },
             dirty_gen: 0,
             flushed_gen: 0,
             epoch: 1,
@@ -535,8 +529,53 @@ async fn pick_and_create_database(
     Ok(Some(info))
 }
 
+fn resolve_keyfile_hash(keyfile_path: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+    let Some(raw) = keyfile_path else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    crypto::load_keyfile_hash(Path::new(raw))
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn ensure_keyfile_is_not_db(db_path: &Path, keyfile_path: Option<&str>) -> Result<(), String> {
+    let Some(raw) = keyfile_path else {
+        return Ok(());
+    };
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let kf_path = Path::new(raw);
+    let same = match (fs::canonicalize(db_path), fs::canonicalize(kf_path)) {
+        (Ok(db_canon), Ok(kf_canon)) => db_canon == kf_canon,
+        _ => db_path == kf_path,
+    };
+    if same {
+        return Err("Keyfile cannot be the same file as the vault database.".to_string());
+    }
+    Ok(())
+}
+
+fn decrypt_options(state: &State<'_, AppState>) -> crypto::DecryptOptions {
+    let strict = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .strict_vault_format;
+    crypto::DecryptOptions {
+        allow_legacy_unauthenticated: !strict,
+    }
+}
+
 #[tauri::command]
-fn unlock_database(state: State<'_, AppState>, passphrase: String) -> Result<DbInfo, String> {
+fn unlock_database(
+    state: State<'_, AppState>,
+    passphrase: String,
+    keyfile_path: Option<String>,
+) -> Result<DbInfo, String> {
     let (path_str, expected_epoch) = {
         let session = state.session.lock().map_err(|_| "database lock poisoned")?;
         if !matches!(session.mode, DbMode::EncryptedLocked) {
@@ -546,9 +585,16 @@ fn unlock_database(state: State<'_, AppState>, passphrase: String) -> Result<DbI
     };
 
     let passphrase = Zeroizing::new(passphrase);
-    let (conn, derived_key, dirty) =
-        crypto::open_encrypted_connection_with_key(Path::new(&path_str), passphrase.as_str())
-            .map_err(|e| e.to_string())?;
+    ensure_keyfile_is_not_db(Path::new(&path_str), keyfile_path.as_deref())?;
+    let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
+    let options = decrypt_options(&state);
+    let (conn, derived_key, dirty) = crypto::open_encrypted_connection_with_options(
+        Path::new(&path_str),
+        passphrase.as_str(),
+        keyfile_hash.as_deref(),
+        options,
+    )
+    .map_err(|e| e.to_string())?;
     let mut session = state.session.lock().map_err(|_| "database lock poisoned")?;
     if session.epoch != expected_epoch
         || session.path != path_str
@@ -556,11 +602,7 @@ fn unlock_database(state: State<'_, AppState>, passphrase: String) -> Result<DbI
     {
         return Ok(session.info());
     }
-    session.mode = DbMode::EncryptedUnlocked {
-        conn,
-        passphrase,
-        derived_key,
-    };
+    session.mode = DbMode::EncryptedUnlocked { conn, derived_key };
     if dirty {
         session.schedule_flush_if_encrypted();
     }
@@ -641,13 +683,17 @@ fn record_activity(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn encrypt_database(state: State<'_, AppState>, passphrase: String) -> Result<DbInfo, String> {
-    if passphrase.is_empty() {
-        return Err("Passphrase cannot be empty.".to_string());
-    }
+fn encrypt_database(
+    state: State<'_, AppState>,
+    passphrase: String,
+    keyfile_path: Option<String>,
+) -> Result<DbInfo, String> {
+    crypto::validate_new_passphrase(&passphrase).map_err(|e| e.to_string())?;
+    let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     state
         .flusher
         .with_io_and_session(&state.session, |io_guard, session| {
+            ensure_keyfile_is_not_db(Path::new(&session.path), keyfile_path.as_deref())?;
             let plaintext = {
                 let conn = match &mut session.mode {
                     DbMode::Plain { conn } => conn,
@@ -661,8 +707,11 @@ fn encrypt_database(state: State<'_, AppState>, passphrase: String) -> Result<Db
             };
 
             let passphrase = Zeroizing::new(passphrase);
-            let derived_key =
-                crypto::DerivedKey::derive_new(passphrase.as_str()).map_err(|e| e.to_string())?;
+            let derived_key = crypto::DerivedKey::derive_new_with_keyfile(
+                passphrase.as_str(),
+                keyfile_hash.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
             let encrypted = crypto::encrypt_bytes_with_key(plaintext.as_slice(), &derived_key)
                 .map_err(|e| e.to_string())?;
             let mem_conn =
@@ -681,7 +730,6 @@ fn encrypt_database(state: State<'_, AppState>, passphrase: String) -> Result<Db
 
             session.mode = DbMode::EncryptedUnlocked {
                 conn: mem_conn,
-                passphrase,
                 derived_key,
             };
             let new_epoch = session.advance_epoch();
@@ -692,27 +740,39 @@ fn encrypt_database(state: State<'_, AppState>, passphrase: String) -> Result<Db
 }
 
 #[tauri::command]
-fn decrypt_database(state: State<'_, AppState>, passphrase: String) -> Result<DbInfo, String> {
+fn decrypt_database(
+    state: State<'_, AppState>,
+    passphrase: String,
+    keyfile_path: Option<String>,
+) -> Result<DbInfo, String> {
     let passphrase = Zeroizing::new(passphrase);
+    let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
+    let options = decrypt_options(&state);
     state
         .flusher
         .with_io_and_session(&state.session, |io_guard, session| {
             let path = session.path.clone();
             let plaintext = match &mut session.mode {
                 DbMode::EncryptedUnlocked {
-                    conn,
-                    passphrase: current,
-                    ..
+                    conn, derived_key, ..
                 } => {
-                    if passphrase.as_str() != current.as_str() {
-                        return Err("Incorrect passphrase.".to_string());
+                    let valid = derived_key
+                        .verify_credentials(passphrase.as_str(), keyfile_hash.as_deref())
+                        .map_err(|e| e.to_string())?;
+                    if !valid {
+                        return Err("Incorrect passphrase or keyfile.".to_string());
                     }
                     crypto::serialize_sqlite_bytes(conn).map_err(|e| e.to_string())?
                 }
                 DbMode::EncryptedLocked => {
                     let raw = fs::read(&path).map_err(|e| e.to_string())?;
-                    let (pt, _) = crypto::decrypt_bytes_with_key(&raw, passphrase.as_str())
-                        .map_err(|e| e.to_string())?;
+                    let (pt, _, _) = crypto::decrypt_bytes_with_options(
+                        &raw,
+                        passphrase.as_str(),
+                        keyfile_hash.as_deref(),
+                        options,
+                    )
+                    .map_err(|e| e.to_string())?;
                     pt
                 }
                 DbMode::Unopened | DbMode::Plain { .. } => {
@@ -738,43 +798,60 @@ fn change_passphrase(
     state: State<'_, AppState>,
     current_passphrase: String,
     new_passphrase: String,
+    current_keyfile_path: Option<String>,
+    new_keyfile_path: Option<String>,
 ) -> Result<DbInfo, String> {
-    if new_passphrase.is_empty() {
-        return Err("New passphrase cannot be empty.".to_string());
-    }
+    crypto::validate_new_passphrase(&new_passphrase).map_err(|e| e.to_string())?;
     let current_passphrase = Zeroizing::new(current_passphrase);
     let new_passphrase = Zeroizing::new(new_passphrase);
+    let current_keyfile_hash = resolve_keyfile_hash(current_keyfile_path.as_deref())?;
+    let new_keyfile_hash = resolve_keyfile_hash(new_keyfile_path.as_deref())?;
+    let options = decrypt_options(&state);
     state
         .flusher
         .with_io_and_session(&state.session, |io_guard, session| {
             let path = session.path.clone();
+            ensure_keyfile_is_not_db(Path::new(&path), new_keyfile_path.as_deref())?;
             match &mut session.mode {
                 DbMode::EncryptedUnlocked {
-                    conn,
-                    passphrase,
-                    derived_key,
+                    conn, derived_key, ..
                 } => {
-                    if current_passphrase.as_str() != passphrase.as_str() {
-                        return Err("Incorrect current passphrase.".to_string());
+                    let valid = derived_key
+                        .verify_credentials(
+                            current_passphrase.as_str(),
+                            current_keyfile_hash.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if !valid {
+                        return Err("Incorrect current passphrase or keyfile.".to_string());
                     }
                     let plaintext =
                         crypto::serialize_sqlite_bytes(conn).map_err(|e| e.to_string())?;
-                    let new_key = crypto::DerivedKey::derive_new(new_passphrase.as_str())
-                        .map_err(|e| e.to_string())?;
+                    let new_key = crypto::DerivedKey::derive_new_with_keyfile(
+                        new_passphrase.as_str(),
+                        new_keyfile_hash.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())?;
                     let encrypted = crypto::encrypt_bytes_with_key(plaintext.as_slice(), &new_key)
                         .map_err(|e| e.to_string())?;
                     crypto::atomic_write(Path::new(&path), &encrypted)
                         .map_err(|e| e.to_string())?;
-                    *passphrase = new_passphrase;
                     *derived_key = new_key;
                 }
                 DbMode::EncryptedLocked => {
                     let raw = fs::read(&path).map_err(|e| e.to_string())?;
-                    let (plaintext, _) =
-                        crypto::decrypt_bytes_with_key(&raw, current_passphrase.as_str())
-                            .map_err(|e| e.to_string())?;
-                    let new_key = crypto::DerivedKey::derive_new(new_passphrase.as_str())
-                        .map_err(|e| e.to_string())?;
+                    let (plaintext, _, _) = crypto::decrypt_bytes_with_options(
+                        &raw,
+                        current_passphrase.as_str(),
+                        current_keyfile_hash.as_deref(),
+                        options,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let new_key = crypto::DerivedKey::derive_new_with_keyfile(
+                        new_passphrase.as_str(),
+                        new_keyfile_hash.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())?;
                     let encrypted = crypto::encrypt_bytes_with_key(plaintext.as_slice(), &new_key)
                         .map_err(|e| e.to_string())?;
                     crypto::atomic_write(Path::new(&path), &encrypted)
@@ -789,6 +866,36 @@ fn change_passphrase(
             state.auto_lock.record_unlock();
             Ok(session.info())
         })
+}
+
+#[tauri::command]
+async fn pick_keyfile(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let picked = app.dialog().file().blocking_pick_file();
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("invalid file path: {e}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn generate_keyfile(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Keyfile", &["key"])
+        .set_file_name("evermark.key")
+        .blocking_save_file();
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("invalid file path: {e}"))?;
+    crypto::generate_keyfile(&path).map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -1591,6 +1698,8 @@ pub fn launch_gui(db_path: Option<String>) {
             encrypt_database,
             decrypt_database,
             change_passphrase,
+            pick_keyfile,
+            generate_keyfile,
             get_overview,
             query_bookmarks,
             get_bookmark_thumbnail,
@@ -1795,7 +1904,6 @@ mod tests {
         let session = Arc::new(Mutex::new(DbSession::new_encrypted_for_test(
             path_str,
             conn,
-            "autolock-pass",
             derived_key,
             flusher.signal(),
         )));
@@ -1852,7 +1960,6 @@ mod tests {
         let session = Arc::new(Mutex::new(DbSession::new_encrypted_for_test(
             path_str,
             conn,
-            "exit-drain-pass",
             derived_key,
             flusher.signal(),
         )));
@@ -1889,7 +1996,6 @@ mod tests {
         let session = Arc::new(Mutex::new(DbSession::new_encrypted_for_test(
             path_str,
             conn,
-            "exit-drain-fail-pass",
             derived_key,
             flusher.signal(),
         )));
@@ -1912,6 +2018,32 @@ mod tests {
 
         let raw = fs::read(&db_path).unwrap();
         let _ = crypto::decrypt_bytes_with_key(&raw, "exit-drain-fail-pass").unwrap();
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn ensure_keyfile_is_not_db_rejects_same_file_and_symlink() {
+        let base_dir =
+            std::env::temp_dir().join(format!("evermark_keyfile_same_db_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        fs::create_dir_all(&base_dir).unwrap();
+        let db_path = base_dir.join("vault.db");
+        let kf_path = base_dir.join("evermark.key");
+        fs::write(&db_path, b"db").unwrap();
+        fs::write(&kf_path, b"kf").unwrap();
+
+        assert!(ensure_keyfile_is_not_db(&db_path, None).is_ok());
+        assert!(ensure_keyfile_is_not_db(&db_path, Some("")).is_ok());
+        assert!(ensure_keyfile_is_not_db(&db_path, kf_path.to_str()).is_ok());
+        assert!(ensure_keyfile_is_not_db(&db_path, db_path.to_str()).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_path = base_dir.join("vault-link.key");
+            std::os::unix::fs::symlink(&db_path, &link_path).unwrap();
+            assert!(ensure_keyfile_is_not_db(&db_path, link_path.to_str()).is_err());
+        }
 
         let _ = fs::remove_dir_all(&base_dir);
     }

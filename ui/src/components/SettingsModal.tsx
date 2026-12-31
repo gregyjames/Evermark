@@ -340,6 +340,14 @@ export function SettingsModal() {
                     checked={appSettings().lockOnSleep}
                     onChange={(next) => void patchSettings({ lockOnSleep: next })}
                   />
+
+                  <SettingSwitch
+                    id="settings-strict-vault-format"
+                    label="Reject legacy unauthenticated vaults (v1/v2)"
+                    description="Require authenticated headers (BMKENC03/04) when unlocking encrypted vaults."
+                    checked={appSettings().strictVaultFormat}
+                    onChange={(next) => void patchSettings({ strictVaultFormat: next })}
+                  />
                 </Show>
 
                 <Show when={dbInfo()?.opened}>

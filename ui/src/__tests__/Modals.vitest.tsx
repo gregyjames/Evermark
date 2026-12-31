@@ -351,25 +351,32 @@ describe("Modals and overlays", () => {
     await settle();
     expect(mustQuery(container, "#auth-error").textContent).toContain("Enter a passphrase");
 
+    // Validation: minimum length
+    setInputValue(passInput, "short");
+    setInputValue(confirmInput, "short");
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(mustQuery(container, "#auth-error").textContent).toContain("at least 12 characters");
+
     // Validation: mismatch
-    setInputValue(passInput, "secret1");
-    setInputValue(confirmInput, "secret2");
+    setInputValue(passInput, "correct-horse-1");
+    setInputValue(confirmInput, "correct-horse-2");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(mustQuery(container, "#auth-error").textContent).toContain("do not match");
 
     // Encrypt success
-    setInputValue(confirmInput, "secret1");
+    setInputValue(confirmInput, "correct-horse-1");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle(6);
-    expect(mockTauri.encryptDatabase).toHaveBeenCalledWith("secret1");
+    expect(mockTauri.encryptDatabase).toHaveBeenCalledWith("correct-horse-1", null);
     expect(authMode()).toBeNull();
 
     // Change mode: requires current passphrase
     setAuthMode("change");
     flush();
-    setInputValue(passInput, "newpass");
-    setInputValue(confirmInput, "newpass");
+    setInputValue(passInput, "new-strong-pass");
+    setInputValue(confirmInput, "new-strong-pass");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(mustQuery(container, "#auth-error").textContent).toContain("current passphrase");
@@ -377,7 +384,12 @@ describe("Modals and overlays", () => {
     setInputValue(currentInput, "oldpass");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle(6);
-    expect(mockTauri.changePassphrase).toHaveBeenCalledWith("oldpass", "newpass");
+    expect(mockTauri.changePassphrase).toHaveBeenCalledWith(
+      "oldpass",
+      "new-strong-pass",
+      null,
+      null,
+    );
 
     // Decrypt mode + Cancel
     setAuthMode("decrypt");
@@ -390,7 +402,7 @@ describe("Modals and overlays", () => {
     setInputValue(passInput, "oldpass");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle(6);
-    expect(mockTauri.decryptDatabase).toHaveBeenCalledWith("oldpass");
+    expect(mockTauri.decryptDatabase).toHaveBeenCalledWith("oldpass", null);
 
     // Unlock mode: Open another DB + unlock error + unlock success
     setAuthMode("unlock");
@@ -408,7 +420,7 @@ describe("Modals and overlays", () => {
     setInputValue(passInput, "correct-horse");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle(6);
-    expect(mockTauri.unlockDatabase).toHaveBeenCalledWith("correct-horse");
+    expect(mockTauri.unlockDatabase).toHaveBeenCalledWith("correct-horse", null);
     expect(authMode()).toBeNull();
   });
 
