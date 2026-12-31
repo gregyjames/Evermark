@@ -38,6 +38,27 @@ fn generate_token() -> Result<String, String> {
     Ok(hex_encode(&buf))
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+fn is_allowed_host(host: Option<&str>) -> bool {
+    let Some(host) = host.map(str::trim).filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    lower == format!("127.0.0.1:{BRIDGE_PORT}")
+        || lower == format!("localhost:{BRIDGE_PORT}")
+        || lower == format!("[::1]:{BRIDGE_PORT}")
+}
+
 fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create token dir: {e}"))?;
@@ -295,6 +316,15 @@ fn handle_client(
     let Some(req) = parse_http_request(&mut stream) else {
         return;
     };
+    if !is_allowed_host(req.headers.get("host").map(String::as_str)) {
+        write_response(
+            &mut stream,
+            "403 Forbidden",
+            &json_err("Invalid Host header."),
+            None,
+        );
+        return;
+    }
     let origin = req.headers.get("origin").map(String::as_str);
 
     if req.method == "OPTIONS" {
@@ -307,7 +337,9 @@ fn handle_client(
         .get(TOKEN_HEADER)
         .map(String::as_str)
         .unwrap_or("");
-    if provided_token != expected_token {
+    if expected_token.is_empty()
+        || !constant_time_eq(provided_token.as_bytes(), expected_token.as_bytes())
+    {
         write_response(
             &mut stream,
             "401 Unauthorized",
@@ -940,6 +972,30 @@ mod tests {
         let tok = generate_token().unwrap();
         assert_eq!(tok.len(), 64);
         assert!(tok.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_match() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"secret", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b""));
+    }
+
+    #[test]
+    fn is_allowed_host_only_permits_loopback_bridge_port() {
+        assert!(is_allowed_host(Some("127.0.0.1:47821")));
+        assert!(is_allowed_host(Some("localhost:47821")));
+        assert!(is_allowed_host(Some("LOCALHOST:47821")));
+        assert!(is_allowed_host(Some("[::1]:47821")));
+
+        assert!(!is_allowed_host(None));
+        assert!(!is_allowed_host(Some("")));
+        assert!(!is_allowed_host(Some("127.0.0.1")));
+        assert!(!is_allowed_host(Some("127.0.0.1:8080")));
+        assert!(!is_allowed_host(Some("evil.com:47821")));
+        assert!(!is_allowed_host(Some("127.0.0.1.evil.com:47821")));
     }
 
     #[test]
