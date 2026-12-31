@@ -83,13 +83,28 @@ export const tauri = {
   pickAndOpenDatabase: () => invoke<DbInfo | null>("pick_and_open_database"),
   pickAndCreateDatabase: () => invoke<DbInfo | null>("pick_and_create_database"),
   lockDatabase: () => invoke<DbInfo>("lock_database"),
-  unlockDatabase: (passphrase: string) => invoke<DbInfo>("unlock_database", { passphrase }),
+  unlockDatabase: (passphrase: string, keyfilePath?: string | null) =>
+    invoke<DbInfo>("unlock_database", { passphrase, keyfilePath: keyfilePath ?? null }),
   setAutoLockMinutes: (minutes: number) => invoke<void>("set_auto_lock_minutes", { minutes }),
   recordActivity: () => invoke<void>("record_activity"),
-  encryptDatabase: (passphrase: string) => invoke<DbInfo>("encrypt_database", { passphrase }),
-  changePassphrase: (currentPassphrase: string, newPassphrase: string) =>
-    invoke<DbInfo>("change_passphrase", { currentPassphrase, newPassphrase }),
-  decryptDatabase: (passphrase: string) => invoke<DbInfo>("decrypt_database", { passphrase }),
+  encryptDatabase: (passphrase: string, keyfilePath?: string | null) =>
+    invoke<DbInfo>("encrypt_database", { passphrase, keyfilePath: keyfilePath ?? null }),
+  changePassphrase: (
+    currentPassphrase: string,
+    newPassphrase: string,
+    currentKeyfilePath?: string | null,
+    newKeyfilePath?: string | null,
+  ) =>
+    invoke<DbInfo>("change_passphrase", {
+      currentPassphrase,
+      newPassphrase,
+      currentKeyfilePath: currentKeyfilePath ?? null,
+      newKeyfilePath: newKeyfilePath ?? null,
+    }),
+  decryptDatabase: (passphrase: string, keyfilePath?: string | null) =>
+    invoke<DbInfo>("decrypt_database", { passphrase, keyfilePath: keyfilePath ?? null }),
+  pickKeyfile: () => invoke<string | null>("pick_keyfile"),
+  generateKeyfile: () => invoke<string | null>("generate_keyfile"),
   compactDatabase: () => invoke<void>("compact_database"),
   getBridgeInfo: () => invoke<BridgeInfo>("get_bridge_info"),
   getSettings: () => invoke<AppSettings | null>("get_settings"),

@@ -123,6 +123,7 @@ export interface AppSettings {
   theme: ThemeMode;
   autoLockMinutes: number;
   lockOnSleep: boolean;
+  strictVaultFormat: boolean;
   keepRunningInTray: boolean;
   hideDockWhenClosed: boolean;
   trayClickOpensMenu: boolean;

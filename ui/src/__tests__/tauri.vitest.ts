@@ -60,6 +60,7 @@ describe("tauri IPC wrappers", () => {
       trayClickOpensMenu: true,
       autoLockMinutes: 15,
       lockOnSleep: true,
+      strictVaultFormat: false,
     };
 
     const cases: Array<[() => Promise<unknown>, string, Record<string, unknown> | undefined]> = [
@@ -157,16 +158,35 @@ describe("tauri IPC wrappers", () => {
       [() => tauri.pickAndOpenDatabase(), "pick_and_open_database", undefined],
       [() => tauri.pickAndCreateDatabase(), "pick_and_create_database", undefined],
       [() => tauri.lockDatabase(), "lock_database", undefined],
-      [() => tauri.unlockDatabase("pw"), "unlock_database", { passphrase: "pw" }],
+      [
+        () => tauri.unlockDatabase("pw"),
+        "unlock_database",
+        { passphrase: "pw", keyfilePath: null },
+      ],
       [() => tauri.setAutoLockMinutes(15), "set_auto_lock_minutes", { minutes: 15 }],
       [() => tauri.recordActivity(), "record_activity", undefined],
-      [() => tauri.encryptDatabase("pw"), "encrypt_database", { passphrase: "pw" }],
+      [
+        () => tauri.encryptDatabase("pw"),
+        "encrypt_database",
+        { passphrase: "pw", keyfilePath: null },
+      ],
       [
         () => tauri.changePassphrase("old", "new"),
         "change_passphrase",
-        { currentPassphrase: "old", newPassphrase: "new" },
+        {
+          currentPassphrase: "old",
+          newPassphrase: "new",
+          currentKeyfilePath: null,
+          newKeyfilePath: null,
+        },
       ],
-      [() => tauri.decryptDatabase("pw"), "decrypt_database", { passphrase: "pw" }],
+      [
+        () => tauri.decryptDatabase("pw"),
+        "decrypt_database",
+        { passphrase: "pw", keyfilePath: null },
+      ],
+      [() => tauri.pickKeyfile(), "pick_keyfile", undefined],
+      [() => tauri.generateKeyfile(), "generate_keyfile", undefined],
       [() => tauri.compactDatabase(), "compact_database", undefined],
       [() => tauri.getBridgeInfo(), "get_bridge_info", undefined],
       [() => tauri.getSettings(), "get_settings", undefined],

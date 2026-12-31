@@ -75,6 +75,7 @@ export function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings 
     theme: "system",
     autoLockMinutes: 15,
     lockOnSleep: true,
+    strictVaultFormat: false,
     keepRunningInTray: true,
     hideDockWhenClosed: true,
     trayClickOpensMenu: true,
