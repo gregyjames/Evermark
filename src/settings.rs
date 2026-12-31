@@ -16,6 +16,7 @@ pub(crate) struct AppSettings {
     pub theme: String,
     pub auto_lock_minutes: u64,
     pub lock_on_sleep: bool,
+    pub strict_vault_format: bool,
     pub keep_running_in_tray: bool,
     pub hide_dock_when_closed: bool,
     pub tray_click_opens_menu: bool,
@@ -27,6 +28,7 @@ impl Default for AppSettings {
             theme: "system".to_string(),
             auto_lock_minutes: 15,
             lock_on_sleep: true,
+            strict_vault_format: false,
             keep_running_in_tray: true,
             hide_dock_when_closed: true,
             tray_click_opens_menu: true,
@@ -106,6 +108,7 @@ mod tests {
         assert_eq!(s.theme, "system");
         assert_eq!(s.auto_lock_minutes, 15);
         assert!(s.lock_on_sleep);
+        assert!(!s.strict_vault_format);
         assert!(s.keep_running_in_tray);
         assert!(s.hide_dock_when_closed);
         assert!(s.tray_click_opens_menu);
@@ -124,6 +127,7 @@ mod tests {
             theme: "dark".to_string(),
             auto_lock_minutes: 30,
             lock_on_sleep: false,
+            strict_vault_format: true,
             keep_running_in_tray: false,
             hide_dock_when_closed: false,
             tray_click_opens_menu: false,
@@ -148,6 +152,7 @@ mod tests {
         assert_eq!(loaded.theme, "light");
         assert_eq!(loaded.auto_lock_minutes, 5);
         assert!(loaded.lock_on_sleep);
+        assert!(!loaded.strict_vault_format);
         assert!(loaded.keep_running_in_tray);
         assert!(loaded.hide_dock_when_closed);
         assert!(loaded.tray_click_opens_menu);
