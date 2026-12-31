@@ -273,6 +273,7 @@ export function AuthOverlay() {
                 id="btn-auth-pick-current-keyfile"
                 class="btn btn-ghost auth-keyfile-btn"
                 type="button"
+                aria-label="Choose current keyfile"
                 onClick={() => void handlePickKeyfile(setCurrentKeyfile)}
               >
                 Choose…
@@ -282,6 +283,7 @@ export function AuthOverlay() {
                   id="btn-auth-clear-current-keyfile"
                   class="btn-link auth-keyfile-btn"
                   type="button"
+                  aria-label="Clear current keyfile"
                   onClick={() => setCurrentKeyfile(null)}
                 >
                   Clear
@@ -306,6 +308,7 @@ export function AuthOverlay() {
               id="btn-auth-pick-keyfile"
               class="btn btn-ghost auth-keyfile-btn"
               type="button"
+              aria-label={authMode() === "change" ? "Choose new keyfile" : "Choose keyfile"}
               onClick={() => void handlePickKeyfile(setKeyfile)}
             >
               Choose…
@@ -315,6 +318,7 @@ export function AuthOverlay() {
                 id="btn-auth-generate-keyfile"
                 class="btn btn-ghost auth-keyfile-btn"
                 type="button"
+                aria-label={authMode() === "change" ? "Generate new keyfile" : "Generate keyfile"}
                 onClick={() => void handleGenerateKeyfile()}
               >
                 Generate…
@@ -325,6 +329,7 @@ export function AuthOverlay() {
                 id="btn-auth-clear-keyfile"
                 class="btn-link auth-keyfile-btn"
                 type="button"
+                aria-label={authMode() === "change" ? "Clear new keyfile" : "Clear keyfile"}
                 onClick={() => setKeyfile(null)}
               >
                 Clear
