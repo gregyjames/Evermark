@@ -535,7 +535,6 @@ mod tests {
         let session = Arc::new(Mutex::new(DbSession::new_encrypted_for_test(
             path_str,
             conn,
-            "retry-test-pass",
             derived_key,
             flusher.signal(),
         )));
@@ -596,7 +595,6 @@ mod tests {
         let session = Arc::new(Mutex::new(DbSession::new_encrypted_for_test(
             path_str,
             conn,
-            "sync-recovery-pass",
             derived_key,
             flusher.signal(),
         )));
@@ -645,7 +643,6 @@ mod tests {
         let mut session = DbSession::new_encrypted_for_test(
             "/tmp/forced_gen_test.db".to_string(),
             conn,
-            "forced-gen-pass",
             derived_key,
             flusher.signal(),
         );
@@ -713,7 +710,6 @@ mod tests {
         let session = Arc::new(Mutex::new(DbSession::new_encrypted_for_test(
             path_str,
             conn,
-            "followup-test-pass",
             derived_key,
             flusher.signal(),
         )));
