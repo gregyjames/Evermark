@@ -3,15 +3,16 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use url::Url;
 
 use crate::crypto;
-
 use crate::db::{self, BookmarkFilter, CollectionFilter, CreateBookmarkInput, UpdateBookmarkInput};
 use crate::favicon;
 use crate::gui::DbSession;
@@ -20,6 +21,8 @@ pub const BRIDGE_PORT: u16 = 47821;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const TOKEN_HEADER: &str = "x-bookmarks-token";
 const MAX_BATCH_METADATA_FETCH: usize = 30;
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -70,6 +73,28 @@ fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
     }
     crypto::atomic_write(path, format!("{token}\n").as_bytes())
         .map_err(|e| format!("Failed to persist bridge token: {e}"))
+}
+
+#[derive(Clone, Default)]
+struct ActiveConnections(Arc<AtomicUsize>);
+
+struct ConnectionPermit(Arc<AtomicUsize>);
+
+impl ActiveConnections {
+    fn try_acquire(&self, max: usize) -> Option<ConnectionPermit> {
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                if count < max { Some(count + 1) } else { None }
+            })
+            .ok()
+            .map(|_| ConnectionPermit(Arc::clone(&self.0)))
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 fn token_path_from_env(
@@ -312,7 +337,8 @@ fn handle_client(
     session: &Arc<Mutex<DbSession>>,
     expected_token: &str,
 ) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let Some(req) = parse_http_request(&mut stream) else {
         return;
     };
@@ -951,11 +977,17 @@ pub fn spawn_bridge(app: AppHandle, session: Arc<Mutex<DbSession>>, token: Strin
                 return;
             }
         };
+        let active = ActiveConnections::default();
         for stream in listener.incoming().flatten() {
+            let Some(permit) = active.try_acquire(MAX_CONCURRENT_CONNECTIONS) else {
+                drop(stream);
+                continue;
+            };
             let app_c = app.clone();
             let session_c = Arc::clone(&session);
             let token_c = token.clone();
             thread::spawn(move || {
+                let _permit = permit;
                 handle_client(stream, &app_c, &session_c, &token_c);
             });
         }
@@ -1031,6 +1063,25 @@ mod tests {
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_connections_bounds_concurrency_and_releases_on_drop() {
+        let active = ActiveConnections::default();
+        let p1 = active.try_acquire(2);
+        let p2 = active.try_acquire(2);
+        assert!(p1.is_some());
+        assert!(p2.is_some());
+        assert!(active.try_acquire(2).is_none());
+
+        drop(p1);
+        let p3 = active.try_acquire(2);
+        assert!(p3.is_some());
+        assert!(active.try_acquire(2).is_none());
+
+        drop(p2);
+        drop(p3);
+        assert_eq!(active.0.load(Ordering::Acquire), 0);
     }
 
     #[test]
