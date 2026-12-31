@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -188,13 +188,23 @@ fn parse_bookmark_id_path(path: &str) -> Option<i64> {
     rest.parse::<i64>().ok()
 }
 
-fn parse_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
+fn read_with_deadline(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Option<usize> {
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    if remaining.is_zero() {
+        return None;
+    }
+    stream.set_read_timeout(Some(remaining)).ok()?;
+    stream.read(buf).ok()
+}
+
+fn parse_http_request(stream: &mut TcpStream, read_budget: Duration) -> Option<HttpRequest> {
+    let deadline = Instant::now() + read_budget;
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     let header_end;
 
     loop {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = read_with_deadline(stream, &mut chunk, deadline)?;
         if n == 0 {
             return None;
         }
@@ -233,7 +243,7 @@ fn parse_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
 
     let mut body = buf[header_end..].to_vec();
     while body.len() < content_len {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = read_with_deadline(stream, &mut chunk, deadline)?;
         if n == 0 {
             break;
         }
@@ -339,7 +349,7 @@ fn handle_client(
 ) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let Some(req) = parse_http_request(&mut stream) else {
+    let Some(req) = parse_http_request(&mut stream, IO_TIMEOUT) else {
         return;
     };
     if !is_allowed_host(req.headers.get("host").map(String::as_str)) {
@@ -1082,6 +1092,35 @@ mod tests {
         drop(p2);
         drop(p3);
         assert_eq!(active.0.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn parse_http_request_enforces_total_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            for _ in 0..15 {
+                if stream.write_all(b"A").is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                thread::sleep(Duration::from_millis(30));
+            }
+        });
+
+        let (mut server_stream, _) = listener.accept().unwrap();
+        let start = Instant::now();
+        let req = parse_http_request(&mut server_stream, Duration::from_millis(90));
+        let elapsed = start.elapsed();
+        drop(server_stream);
+        let _ = client.join();
+
+        assert!(req.is_none());
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "expected deadline to abort slow read early, took {elapsed:?}"
+        );
     }
 
     #[test]
