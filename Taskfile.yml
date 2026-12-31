@@ -4,6 +4,12 @@ vars:
   OUT_DIR: '{{.OUT_DIR | default "."}}'
 
 tasks:
+  restore:
+    desc: Install frontend and Rust dependencies
+    cmds:
+      - bun install --frozen-lockfile
+      - cargo fetch
+
   ui:build:
     desc: Bundle and minify frontend assets into ui/dist
     cmds:
