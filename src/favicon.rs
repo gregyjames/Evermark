@@ -1,30 +1,254 @@
+use std::collections::HashSet;
 use std::io::Cursor;
-use std::sync::OnceLock;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::CONTENT_TYPE;
+use reqwest::redirect::Policy;
 use serde::Serialize;
-use url::Url;
+use url::{Host, Url};
 
 use crate::error::AppError;
 
 const MAX_HTML_BYTES: usize = 128 * 1024;
 const MAX_ICON_BYTES: usize = 256 * 1024;
 const MAX_ICON_DIM: u32 = 64;
+const MAX_DECODE_DIM: u32 = 4096;
+const MAX_DECODE_RGBA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_this_network = octets[0] == 0;
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    let is_ietf_protocol = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
+    let is_benchmarking = octets[0] == 198 && (octets[1] & 0b1111_1110) == 18;
+    let is_reserved = octets[0] >= 240;
+
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_this_network
+        || is_cgnat
+        || is_ietf_protocol
+        || is_benchmarking
+        || is_reserved)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let segments = ip.segments();
+    let is_unique_local = (segments[0] & 0xfe00) == 0xfc00;
+    let is_link_local = (segments[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (segments[0] & 0xffc0) == 0xfec0;
+    let is_documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+    let is_discard =
+        segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0;
+    let is_ipv4_compatible = segments[..6] == [0; 6];
+
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_unique_local
+        || is_link_local
+        || is_site_local
+        || is_documentation
+        || is_discard
+        || is_ipv4_compatible)
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+fn validate_public_url(url: &Url) -> Result<(), AppError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::InvalidInput(
+            "Enter a valid URL starting with https:// or http://".to_string(),
+        ));
+    }
+    match url.host() {
+        Some(Host::Ipv4(ip)) if is_public_ipv4(ip) => Ok(()),
+        Some(Host::Ipv6(ip)) if is_public_ipv6(ip) => Ok(()),
+        Some(Host::Ipv4(_) | Host::Ipv6(_)) => Err(AppError::InvalidInput(
+            "URL must not point to a private or local network address.".to_string(),
+        )),
+        Some(Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            if normalized == "localhost"
+                || normalized.ends_with(".localhost")
+                || normalized.ends_with(".local")
+                || normalized.ends_with(".internal")
+            {
+                return Err(AppError::InvalidInput(
+                    "URL must not point to a private or local host.".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        None => Err(AppError::InvalidInput(
+            "Enter a valid URL starting with https:// or http://".to_string(),
+        )),
+    }
+}
+
+fn configured_proxy_hosts() -> HashSet<String> {
+    let mut hosts = HashSet::new();
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        let Ok(raw) = std::env::var(key) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = Url::parse(trimmed).or_else(|_| Url::parse(&format!("http://{trimmed}")));
+        if let Ok(url) = parsed
+            && let Some(host) = url.host_str()
+        {
+            hosts.insert(host.trim_end_matches('.').to_ascii_lowercase());
+        }
+    }
+    hosts
+}
+
+struct PublicDnsResolver {
+    trusted_proxy_hosts: HashSet<String>,
+}
+
+impl PublicDnsResolver {
+    fn from_env() -> Self {
+        Self {
+            trusted_proxy_hosts: configured_proxy_hosts(),
+        }
+    }
+}
+
+impl Resolve for PublicDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let is_trusted_proxy = self
+            .trusted_proxy_hosts
+            .contains(&host.trim_end_matches('.').to_ascii_lowercase());
+        Box::pin(async move {
+            let addrs = tauri::async_runtime::spawn_blocking(move || {
+                (host.as_str(), 0u16)
+                    .to_socket_addrs()
+                    .map(|iter| iter.collect::<Vec<SocketAddr>>())
+            })
+            .await
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Host resolved to no addresses.",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if !is_trusted_proxy && addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Blocked request to private or local network address.",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
+        let redirect_policy = Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                return attempt.error("Too many redirects.");
+            }
+            if let Err(err) = validate_public_url(attempt.url()) {
+                return attempt.error(err.to_string());
+            }
+            attempt.follow()
+        });
         reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .user_agent("Evermark/1.5")
+            .dns_resolver(Arc::new(PublicDnsResolver::from_env()))
+            .redirect(redirect_policy)
             .build()
             .expect("failed to build HTTP client")
     })
+}
+
+fn append_prefix_chunk(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
+    if buf.len() >= max_bytes {
+        return true;
+    }
+    let remaining = max_bytes - buf.len();
+    let take = chunk.len().min(remaining);
+    buf.extend_from_slice(&chunk[..take]);
+    buf.len() >= max_bytes
+}
+
+fn append_bounded_chunk(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
+    let Some(new_len) = buf.len().checked_add(chunk.len()) else {
+        return false;
+    };
+    if new_len > max_bytes {
+        return false;
+    }
+    buf.extend_from_slice(chunk);
+    true
+}
+
+async fn read_body_prefix(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, reqwest::Error> {
+    let mut buf = Vec::with_capacity(max_bytes.min(16 * 1024));
+    while let Some(chunk) = resp.chunk().await? {
+        if append_prefix_chunk(&mut buf, &chunk, max_bytes) {
+            break;
+        }
+    }
+    Ok(buf)
+}
+
+async fn read_body_bounded(resp: &mut reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return None;
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if !append_bounded_chunk(&mut buf, &chunk, max_bytes) {
+            return None;
+        }
+    }
+    Some(buf)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -147,7 +371,25 @@ fn decode_png_to_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let header_info = reader.info();
+    if header_info.width == 0
+        || header_info.height == 0
+        || header_info.width > MAX_DECODE_DIM
+        || header_info.height > MAX_DECODE_DIM
+    {
+        return None;
+    }
+    let rgba_bytes = (header_info.width as usize)
+        .checked_mul(header_info.height as usize)?
+        .checked_mul(4)?;
+    if rgba_bytes > MAX_DECODE_RGBA_BYTES {
+        return None;
+    }
+    let out_size = reader.output_buffer_size()?;
+    if out_size > MAX_DECODE_RGBA_BYTES {
+        return None;
+    }
+    let mut buf = vec![0u8; out_size];
     let info = reader.next_frame(&mut buf).ok()?;
     let raw = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
@@ -189,11 +431,26 @@ pub fn optimize_icon_bytes(bytes: &[u8], mime: &str) -> (String, Vec<u8>) {
                 return (mime.to_string(), bytes.to_vec());
             }
             // Prefer smallest entry >= MAX_ICON_DIM; otherwise pick the largest available.
-            let chosen = entries
+            let safe_entries: Vec<_> = entries
                 .iter()
+                .filter(|e| {
+                    e.width() > 0
+                        && e.height() > 0
+                        && e.width() <= MAX_DECODE_DIM
+                        && e.height() <= MAX_DECODE_DIM
+                })
+                .collect();
+            let chosen = safe_entries
+                .iter()
+                .copied()
                 .filter(|e| e.width() >= MAX_ICON_DIM && e.height() >= MAX_ICON_DIM)
                 .min_by_key(|e| e.width().max(e.height()))
-                .or_else(|| entries.iter().max_by_key(|e| e.width().max(e.height())));
+                .or_else(|| {
+                    safe_entries
+                        .iter()
+                        .copied()
+                        .max_by_key(|e| e.width().max(e.height()))
+                });
             let Some(entry) = chosen else {
                 return (mime.to_string(), bytes.to_vec());
             };
@@ -244,14 +501,6 @@ pub fn detect_image_mime(bytes: &[u8], content_type: Option<&str>) -> Option<&'s
         return Some("image/x-icon");
     }
 
-    let head = std::str::from_utf8(&bytes[..bytes.len().min(512)])
-        .unwrap_or("")
-        .trim_start()
-        .to_ascii_lowercase();
-    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
-        return Some("image/svg+xml");
-    }
-
     if let Some(ct) = content_type {
         let lower = ct.to_ascii_lowercase();
         let mime = lower.split(';').next().unwrap_or("").trim();
@@ -260,7 +509,6 @@ pub fn detect_image_mime(bytes: &[u8], content_type: Option<&str>) -> Option<&'s
             "image/jpeg" | "image/jpg" => Some("image/jpeg"),
             "image/gif" => Some("image/gif"),
             "image/webp" => Some("image/webp"),
-            "image/svg+xml" => Some("image/svg+xml"),
             "image/x-icon" | "image/vnd.microsoft.icon" => Some("image/x-icon"),
             _ => None,
         };
@@ -541,7 +789,10 @@ pub fn extract_description(html: &str) -> Option<String> {
 
 async fn fetch_first_valid_icon(client: &reqwest::Client, candidates: &[Url]) -> Option<String> {
     for candidate in candidates {
-        let Ok(resp) = client.get(candidate.clone()).send().await else {
+        if validate_public_url(candidate).is_err() {
+            continue;
+        }
+        let Ok(mut resp) = client.get(candidate.clone()).send().await else {
             continue;
         };
         if !resp.status().is_success() {
@@ -552,10 +803,10 @@ async fn fetch_first_valid_icon(client: &reqwest::Client, candidates: &[Url]) ->
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let Ok(bytes) = resp.bytes().await else {
+        let Some(bytes) = read_body_bounded(&mut resp, MAX_ICON_BYTES).await else {
             continue;
         };
-        if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        if bytes.is_empty() {
             continue;
         }
         if let Some(mime) = detect_image_mime(&bytes, ct.as_deref()) {
@@ -573,11 +824,7 @@ pub async fn fetch_page_metadata(
     let parsed = Url::parse(page_url.trim()).map_err(|_| {
         AppError::InvalidInput("Enter a valid URL starting with https:// or http://".to_string())
     })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(AppError::InvalidInput(
-            "Enter a valid URL starting with https:// or http://".to_string(),
-        ));
-    }
+    validate_public_url(&parsed)?;
 
     let yt_cover = if fetch_cover {
         youtube_thumbnail_url(&parsed)
@@ -592,13 +839,12 @@ pub async fn fetch_page_metadata(
     let mut description = None;
     let mut cover_uri = yt_cover;
 
-    if let Ok(resp) = client.get(parsed.clone()).send().await
+    if let Ok(mut resp) = client.get(parsed.clone()).send().await
         && resp.status().is_success()
     {
         final_url = resp.url().clone();
-        if let Ok(bytes) = resp.bytes().await {
-            let slice = &bytes[..bytes.len().min(MAX_HTML_BYTES)];
-            let html = String::from_utf8_lossy(slice);
+        if let Ok(bytes) = read_body_prefix(&mut resp, MAX_HTML_BYTES).await {
+            let html = String::from_utf8_lossy(&bytes);
             title = extract_title(&html);
             description = extract_description(&html);
             if fetch_cover && cover_uri.is_none() {
@@ -633,23 +879,18 @@ pub async fn fetch_favicon_data_uri(page_url: &str) -> Result<String, AppError> 
     let parsed = Url::parse(page_url.trim()).map_err(|_| {
         AppError::InvalidInput("Enter a valid URL starting with https:// or http://".to_string())
     })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(AppError::InvalidInput(
-            "Enter a valid URL starting with https:// or http://".to_string(),
-        ));
-    }
+    validate_public_url(&parsed)?;
 
     let client = http_client();
     let mut candidates = Vec::new();
     let mut final_url = parsed.clone();
 
-    if let Ok(resp) = client.get(parsed.clone()).send().await
+    if let Ok(mut resp) = client.get(parsed.clone()).send().await
         && resp.status().is_success()
     {
         final_url = resp.url().clone();
-        if let Ok(bytes) = resp.bytes().await {
-            let slice = &bytes[..bytes.len().min(MAX_HTML_BYTES)];
-            let html = String::from_utf8_lossy(slice);
+        if let Ok(bytes) = read_body_prefix(&mut resp, MAX_HTML_BYTES).await {
+            let html = String::from_utf8_lossy(&bytes);
             candidates = extract_icon_links(&html, &final_url);
         }
     }
@@ -665,12 +906,20 @@ pub async fn fetch_favicon_data_uri(page_url: &str) -> Result<String, AppError> 
         .ok_or_else(|| AppError::InvalidInput("No favicon found for this site.".to_string()))
 }
 
+fn is_valid_youtube_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 pub fn youtube_thumbnail_url(url: &Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     let video_id = if host == "youtu.be" {
         url.path_segments()?
             .next()
-            .filter(|s| !s.is_empty())
+            .filter(|s| is_valid_youtube_id(s))
             .map(str::to_string)
     } else if host == "youtube.com" || host.ends_with(".youtube.com") {
         let path = url.path();
@@ -678,11 +927,11 @@ pub fn youtube_thumbnail_url(url: &Url) -> Option<String> {
             url.query_pairs()
                 .find(|(k, _)| k == "v")
                 .map(|(_, v)| v.into_owned())
-                .filter(|s| !s.is_empty())
+                .filter(|s| is_valid_youtube_id(s))
         } else {
             let mut segs = url.path_segments()?;
             match (segs.next(), segs.next()) {
-                (Some("shorts" | "embed" | "live"), Some(id)) if !id.is_empty() => {
+                (Some("shorts" | "embed" | "live"), Some(id)) if is_valid_youtube_id(id) => {
                     return Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
                 }
                 _ => None,
@@ -734,7 +983,7 @@ pub fn extract_og_image(html: &str, base_url: &Url) -> Option<Url> {
         let Ok(resolved) = base_url.join(&content) else {
             continue;
         };
-        if !matches!(resolved.scheme(), "http" | "https") {
+        if validate_public_url(&resolved).is_err() {
             continue;
         }
         if is_og {
@@ -752,11 +1001,7 @@ pub async fn fetch_cover_uri(page_url: &str) -> Result<String, AppError> {
     let parsed = Url::parse(page_url.trim()).map_err(|_| {
         AppError::InvalidInput("Enter a valid URL starting with https:// or http://".to_string())
     })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(AppError::InvalidInput(
-            "Enter a valid URL starting with https:// or http://".to_string(),
-        ));
-    }
+    validate_public_url(&parsed)?;
 
     if let Some(yt) = youtube_thumbnail_url(&parsed) {
         return Ok(yt);
@@ -764,7 +1009,7 @@ pub async fn fetch_cover_uri(page_url: &str) -> Result<String, AppError> {
 
     let client = http_client();
 
-    let resp = client
+    let mut resp = client
         .get(parsed)
         .send()
         .await
@@ -775,12 +1020,10 @@ pub async fn fetch_cover_uri(page_url: &str) -> Result<String, AppError> {
         ));
     }
     let final_url = resp.url().clone();
-    let bytes = resp
-        .bytes()
+    let bytes = read_body_prefix(&mut resp, MAX_HTML_BYTES)
         .await
         .map_err(|e| AppError::InvalidInput(format!("Could not read page: {e}")))?;
-    let slice = &bytes[..bytes.len().min(MAX_HTML_BYTES)];
-    let html = String::from_utf8_lossy(slice);
+    let html = String::from_utf8_lossy(&bytes);
 
     extract_og_image(&html, &final_url)
         .map(|u| u.into())
@@ -825,7 +1068,11 @@ mod tests {
         );
         assert_eq!(
             detect_image_mime(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>", None),
-            Some("image/svg+xml")
+            None
+        );
+        assert_eq!(
+            detect_image_mime(b"not an image", Some("image/svg+xml")),
+            None
         );
         assert_eq!(
             detect_image_mime(b"<!doctype html><html>404</html>", Some("text/html")),
@@ -862,6 +1109,7 @@ mod tests {
         let html = r#"
             <head>
               <meta name="twitter:image" content="/tw.jpg">
+              <meta property="og:image" content="http://127.0.0.1/private.jpg">
               <meta property="og:image" content="https://cdn.vimeo.com/cover.jpg">
             </head>
         "#;
@@ -957,5 +1205,124 @@ mod tests {
         assert_eq!(mime, "image/png");
         let (w, h, _) = decode_png_to_rgba(&opt).unwrap();
         assert_eq!((w, h), (64, 64));
+    }
+
+    #[test]
+    fn is_public_ip_blocks_private_loopback_and_special_ranges() {
+        assert!(is_public_ip("93.184.216.34".parse().unwrap()));
+        assert!(is_public_ip("1.1.1.1".parse().unwrap()));
+        assert!(is_public_ip(
+            "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()
+        ));
+
+        for blocked in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "fc00::1",
+            "fd00::1",
+            "fe80::1",
+            "fec0::1",
+            "2001:db8::1",
+            "100::1",
+            "ff02::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_public_ip(ip), "expected {blocked} to be blocked");
+        }
+    }
+
+    #[test]
+    fn validate_public_url_rejects_local_and_non_http_urls() {
+        assert!(validate_public_url(&Url::parse("https://example.com/page").unwrap()).is_ok());
+        assert!(validate_public_url(&Url::parse("http://93.184.216.34/").unwrap()).is_ok());
+
+        for bad in [
+            "http://127.0.0.1:47821/status",
+            "http://[::1]:47821/status",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.1/",
+            "http://localhost/admin",
+            "http://foo.localhost/",
+            "http://router.local/",
+            "http://metadata.internal/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            let url = Url::parse(bad).unwrap();
+            assert!(
+                validate_public_url(&url).is_err(),
+                "expected {bad} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn youtube_thumbnail_url_rejects_injection_ids() {
+        assert_eq!(
+            youtube_thumbnail_url(&Url::parse("https://youtu.be/abc_123-XYZ").unwrap()),
+            Some("https://i.ytimg.com/vi/abc_123-XYZ/hqdefault.jpg".to_string())
+        );
+        assert_eq!(
+            youtube_thumbnail_url(&Url::parse("https://youtu.be/abc_123-XYZ?t=42").unwrap()),
+            Some("https://i.ytimg.com/vi/abc_123-XYZ/hqdefault.jpg".to_string())
+        );
+        assert_eq!(
+            youtube_thumbnail_url(&Url::parse("https://www.youtube.com/watch?v=../evil").unwrap()),
+            None
+        );
+        assert_eq!(
+            youtube_thumbnail_url(
+                &Url::parse("https://www.youtube.com/watch?v=abc%2Fdef").unwrap()
+            ),
+            None
+        );
+        assert_eq!(
+            youtube_thumbnail_url(&Url::parse("https://youtu.be/bad.id").unwrap()),
+            None
+        );
+        assert_eq!(
+            youtube_thumbnail_url(&Url::parse("https://youtu.be/bad%3Fx=1").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn decode_png_to_rgba_rejects_oversized_dimensions() {
+        let valid_edge_rgba = vec![0u8; 4096 * 4];
+        let valid_edge_png = encode_rgba_png(&valid_edge_rgba, 4096, 1).unwrap();
+        let (w, h, _) = decode_png_to_rgba(&valid_edge_png).unwrap();
+        assert_eq!((w, h), (4096, 1));
+
+        let oversized_rgba = vec![0u8; 4097 * 4];
+        let oversized_png = encode_rgba_png(&oversized_rgba, 4097, 1).unwrap();
+        assert!(decode_png_to_rgba(&oversized_png).is_none());
+    }
+
+    #[test]
+    fn streaming_chunk_helpers_enforce_byte_caps() {
+        let mut prefix = Vec::new();
+        assert!(!append_prefix_chunk(&mut prefix, b"hello", 8));
+        assert!(append_prefix_chunk(&mut prefix, b"world!", 8));
+        assert_eq!(prefix, b"hellowor");
+
+        let mut bounded = Vec::new();
+        assert!(append_bounded_chunk(&mut bounded, b"hello", 8));
+        assert!(!append_bounded_chunk(&mut bounded, b"world", 8));
+        assert_eq!(bounded, b"hello");
     }
 }
