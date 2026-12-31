@@ -362,7 +362,7 @@ fn spawn_auto_lock_worker(
 struct AppState {
     session: Arc<Mutex<DbSession>>,
     flusher: FlushCoordinator,
-    bridge_token: String,
+    bridge_token: Option<String>,
     auto_lock: Arc<AutoLockState>,
     settings: Arc<Mutex<AppSettings>>,
     settings_path: Arc<Mutex<Option<PathBuf>>>,
@@ -387,11 +387,15 @@ struct BridgeInfo {
 }
 
 #[tauri::command]
-fn get_bridge_info(state: State<'_, AppState>) -> BridgeInfo {
-    BridgeInfo {
+fn get_bridge_info(state: State<'_, AppState>) -> Result<BridgeInfo, String> {
+    let token = state
+        .bridge_token
+        .clone()
+        .ok_or_else(|| "Local bridge is disabled.".to_string())?;
+    Ok(BridgeInfo {
         port: bridge::BRIDGE_PORT,
-        token: state.bridge_token.clone(),
-    }
+        token,
+    })
 }
 
 fn open_path_into_mode(path: &Path) -> Result<DbMode, String> {
@@ -1454,7 +1458,13 @@ pub fn launch_gui(db_path: Option<String>) {
         closing: false,
         flush_signal: flusher.signal(),
     }));
-    let bridge_token = bridge::load_or_create_token();
+    let bridge_token = match bridge::load_or_create_token() {
+        Ok(token) => Some(token),
+        Err(err) => {
+            eprintln!("Bookmarks bridge disabled: {err}");
+            None
+        }
+    };
     let session_for_bridge = Arc::clone(&session);
     let session_for_icons = Arc::clone(&session);
     let session_for_setup = Arc::clone(&session);
@@ -1561,7 +1571,9 @@ pub fn launch_gui(db_path: Option<String>) {
                 flusher_for_autolock,
                 auto_lock_for_setup,
             );
-            bridge::spawn_bridge(app.handle().clone(), session_for_bridge, token_for_bridge);
+            if let Some(token) = token_for_bridge {
+                bridge::spawn_bridge(app.handle().clone(), session_for_bridge, token);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
