@@ -529,18 +529,34 @@ async fn pick_and_create_database(
     Ok(Some(info))
 }
 
-fn resolve_keyfile_hash(
-    keyfile_path: Option<String>,
-) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+fn resolve_keyfile_hash(keyfile_path: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
     let Some(raw) = keyfile_path else {
         return Ok(None);
     };
     if raw.trim().is_empty() {
         return Ok(None);
     }
-    crypto::load_keyfile_hash(Path::new(&raw))
+    crypto::load_keyfile_hash(Path::new(raw))
         .map(Some)
         .map_err(|e| e.to_string())
+}
+
+fn ensure_keyfile_is_not_db(db_path: &Path, keyfile_path: Option<&str>) -> Result<(), String> {
+    let Some(raw) = keyfile_path else {
+        return Ok(());
+    };
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let kf_path = Path::new(raw);
+    let same = match (fs::canonicalize(db_path), fs::canonicalize(kf_path)) {
+        (Ok(db_canon), Ok(kf_canon)) => db_canon == kf_canon,
+        _ => db_path == kf_path,
+    };
+    if same {
+        return Err("Keyfile cannot be the same file as the vault database.".to_string());
+    }
+    Ok(())
 }
 
 fn decrypt_options(state: &State<'_, AppState>) -> crypto::DecryptOptions {
@@ -569,7 +585,7 @@ fn unlock_database(
     };
 
     let passphrase = Zeroizing::new(passphrase);
-    let keyfile_hash = resolve_keyfile_hash(keyfile_path)?;
+    let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     let options = decrypt_options(&state);
     let (conn, derived_key, dirty) = crypto::open_encrypted_connection_with_options(
         Path::new(&path_str),
@@ -672,10 +688,11 @@ fn encrypt_database(
     keyfile_path: Option<String>,
 ) -> Result<DbInfo, String> {
     crypto::validate_new_passphrase(&passphrase).map_err(|e| e.to_string())?;
-    let keyfile_hash = resolve_keyfile_hash(keyfile_path)?;
+    let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     state
         .flusher
         .with_io_and_session(&state.session, |io_guard, session| {
+            ensure_keyfile_is_not_db(Path::new(&session.path), keyfile_path.as_deref())?;
             let plaintext = {
                 let conn = match &mut session.mode {
                     DbMode::Plain { conn } => conn,
@@ -728,7 +745,7 @@ fn decrypt_database(
     keyfile_path: Option<String>,
 ) -> Result<DbInfo, String> {
     let passphrase = Zeroizing::new(passphrase);
-    let keyfile_hash = resolve_keyfile_hash(keyfile_path)?;
+    let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     let options = decrypt_options(&state);
     state
         .flusher
@@ -786,13 +803,14 @@ fn change_passphrase(
     crypto::validate_new_passphrase(&new_passphrase).map_err(|e| e.to_string())?;
     let current_passphrase = Zeroizing::new(current_passphrase);
     let new_passphrase = Zeroizing::new(new_passphrase);
-    let current_keyfile_hash = resolve_keyfile_hash(current_keyfile_path)?;
-    let new_keyfile_hash = resolve_keyfile_hash(new_keyfile_path)?;
+    let current_keyfile_hash = resolve_keyfile_hash(current_keyfile_path.as_deref())?;
+    let new_keyfile_hash = resolve_keyfile_hash(new_keyfile_path.as_deref())?;
     let options = decrypt_options(&state);
     state
         .flusher
         .with_io_and_session(&state.session, |io_guard, session| {
             let path = session.path.clone();
+            ensure_keyfile_is_not_db(Path::new(&path), new_keyfile_path.as_deref())?;
             match &mut session.mode {
                 DbMode::EncryptedUnlocked {
                     conn, derived_key, ..
@@ -1999,6 +2017,32 @@ mod tests {
 
         let raw = fs::read(&db_path).unwrap();
         let _ = crypto::decrypt_bytes_with_key(&raw, "exit-drain-fail-pass").unwrap();
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn ensure_keyfile_is_not_db_rejects_same_file_and_symlink() {
+        let base_dir =
+            std::env::temp_dir().join(format!("evermark_keyfile_same_db_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        fs::create_dir_all(&base_dir).unwrap();
+        let db_path = base_dir.join("vault.db");
+        let kf_path = base_dir.join("evermark.key");
+        fs::write(&db_path, b"db").unwrap();
+        fs::write(&kf_path, b"kf").unwrap();
+
+        assert!(ensure_keyfile_is_not_db(&db_path, None).is_ok());
+        assert!(ensure_keyfile_is_not_db(&db_path, Some("")).is_ok());
+        assert!(ensure_keyfile_is_not_db(&db_path, kf_path.to_str()).is_ok());
+        assert!(ensure_keyfile_is_not_db(&db_path, db_path.to_str()).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_path = base_dir.join("vault-link.key");
+            std::os::unix::fs::symlink(&db_path, &link_path).unwrap();
+            assert!(ensure_keyfile_is_not_db(&db_path, link_path.to_str()).is_err());
+        }
 
         let _ = fs::remove_dir_all(&base_dir);
     }
