@@ -2,13 +2,15 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use url::Url;
+
+use crate::crypto;
 
 use crate::db::{self, BookmarkFilter, CollectionFilter, CreateBookmarkInput, UpdateBookmarkInput};
 use crate::favicon;
@@ -29,16 +31,24 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn generate_token() -> String {
-    let mut buf = [0u8; 16];
-    if getrandom::fill(&mut buf).is_err() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        return format!("{nanos:032x}");
+fn generate_token() -> Result<String, String> {
+    let mut buf = [0u8; 32];
+    getrandom::fill(&mut buf)
+        .map_err(|e| format!("Failed to generate cryptographically secure bridge token: {e}"))?;
+    Ok(hex_encode(&buf))
+}
+
+fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create token dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
     }
-    hex_encode(&buf)
+    crypto::atomic_write(path, format!("{token}\n").as_bytes())
+        .map_err(|e| format!("Failed to persist bridge token: {e}"))
 }
 
 fn token_path_from_env(
@@ -87,26 +97,19 @@ fn token_path() -> Option<PathBuf> {
     )
 }
 
-pub fn load_or_create_token() -> String {
+pub fn load_or_create_token() -> Result<String, String> {
     if let Some(path) = token_path() {
         if let Ok(existing) = fs::read_to_string(&path) {
             let trimmed = existing.trim();
             if trimmed.len() >= 16 {
-                return trimmed.to_string();
+                return Ok(trimmed.to_string());
             }
         }
-        let token = generate_token();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        let token = generate_token()?;
+        if let Err(err) = write_token_file(&path, &token) {
+            eprintln!("Warning: {err}");
         }
-        if fs::write(&path, format!("{token}\n")).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-            }
-        }
-        token
+        Ok(token)
     } else {
         generate_token()
     }
@@ -934,9 +937,44 @@ mod tests {
     #[test]
     fn hex_encode_and_token_format() {
         assert_eq!(hex_encode(&[0x00, 0xab, 0xef, 0x12]), "00abef12");
-        let tok = generate_token();
-        assert_eq!(tok.len(), 32);
+        let tok = generate_token().unwrap();
+        assert_eq!(tok.len(), 64);
         assert!(tok.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn write_token_file_sets_restrictive_permissions_and_cleans_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "bookmarks_bridge_token_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let token_file = dir.join("nested").join("bridge.token");
+
+        write_token_file(&token_file, "abc123").unwrap();
+        assert_eq!(fs::read_to_string(&token_file).unwrap(), "abc123\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = fs::metadata(&token_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let dir_mode = fs::metadata(token_file.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        let leftovers: Vec<_> = fs::read_dir(token_file.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
