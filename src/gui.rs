@@ -585,6 +585,7 @@ fn unlock_database(
     };
 
     let passphrase = Zeroizing::new(passphrase);
+    ensure_keyfile_is_not_db(Path::new(&path_str), keyfile_path.as_deref())?;
     let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     let options = decrypt_options(&state);
     let (conn, derived_key, dirty) = crypto::open_encrypted_connection_with_options(

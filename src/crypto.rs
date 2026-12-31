@@ -457,6 +457,13 @@ pub fn decrypt_bytes_with_options(
         return Ok((plaintext, derived, false));
     }
 
+    if keyfile_hash.is_some() {
+        return Err(AppError::InvalidInput(
+            "Legacy vaults do not use a keyfile. Clear the keyfile to unlock and upgrade."
+                .to_string(),
+        ));
+    }
+
     let header = &data[..LEGACY_HEADER_LEN];
     let mut salt = [0u8; SALT_LEN];
     let salt_start = MAGIC_V3.len();
@@ -495,7 +502,7 @@ pub fn decrypt_bytes_with_options(
         FormatVersion::V4 => unreachable!(),
     };
 
-    let upgraded_key = DerivedKey::derive_new_with_keyfile(passphrase, keyfile_hash)?;
+    let upgraded_key = DerivedKey::derive_new_with_keyfile(passphrase, None)?;
     Ok((plaintext, upgraded_key, true))
 }
 
@@ -725,6 +732,18 @@ mod tests {
         let mut tampered_salt = enc.clone();
         tampered_salt[MAGIC_V3.len()] ^= 0x01;
         assert!(decrypt_bytes(&tampered_salt, passphrase).is_err());
+
+        // Legacy v3 vaults must reject an attached keyfile rather than binding upgrade to it.
+        let dummy_kf = [0xAAu8; 32];
+        assert!(
+            decrypt_bytes_with_options(
+                &enc,
+                passphrase,
+                Some(&dummy_kf),
+                DecryptOptions::default()
+            )
+            .is_err()
+        );
 
         // Valid v3 decrypts even in strict mode and flags upgrade to v4.
         let (pt, upgraded_key, needs_upgrade) = decrypt_bytes_with_options(
