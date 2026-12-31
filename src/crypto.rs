@@ -12,6 +12,7 @@ use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use rusqlite::{Connection, MAIN_DB};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::db;
@@ -20,26 +21,83 @@ use crate::error::AppError;
 const MAGIC_V1: &[u8; 8] = b"BMKENC01";
 const MAGIC_V2: &[u8; 8] = b"BMKENC02";
 const MAGIC_V3: &[u8; 8] = b"BMKENC03";
+const MAGIC_V4: &[u8; 8] = b"BMKENC04";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
-const HEADER_LEN: usize = MAGIC_V3.len() + SALT_LEN + NONCE_LEN;
+const LEGACY_HEADER_LEN: usize = MAGIC_V3.len() + SALT_LEN + NONCE_LEN;
+const V4_PARAMS_LEN: usize = 4 + 4 + 4;
+const V4_HEADER_LEN: usize = MAGIC_V4.len() + V4_PARAMS_LEN + SALT_LEN + NONCE_LEN;
+const PADDING_BLOCK_BYTES: usize = 4096;
+const MAX_KEYFILE_BYTES: u64 = 1024 * 1024;
+pub const MIN_NEW_PASSPHRASE_LEN: usize = 12;
 
-// Pinned to argon2 0.6's current defaults so future crate upgrades cannot
-// silently change KDF parameters and break existing encrypted vaults.
-const ARGON2_M_COST_KIB: u32 = 19 * 1024;
-const ARGON2_T_COST: u32 = 2;
-const ARGON2_P_COST: u32 = 1;
+const MIN_ARGON2_M_COST_KIB: u32 = 8 * 1024;
+const MAX_ARGON2_M_COST_KIB: u32 = 512 * 1024;
+const MIN_ARGON2_T_COST: u32 = 1;
+const MAX_ARGON2_T_COST: u32 = 20;
+const MIN_ARGON2_P_COST: u32 = 1;
+const MAX_ARGON2_P_COST: u32 = 16;
 const KEY_LEN: usize = 32;
 
-fn argon2_kdf() -> Result<Argon2<'static>, AppError> {
-    let params = Params::new(
-        ARGON2_M_COST_KIB,
-        ARGON2_T_COST,
-        ARGON2_P_COST,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KdfParams {
+    pub m_cost_kib: u32,
+    pub t_cost: u32,
+    pub p_cost: u32,
+}
+
+impl KdfParams {
+    /// Pinned to argon2 0.6's defaults so legacy v1/v2/v3 vaults remain decryptable.
+    pub const LEGACY: Self = Self {
+        m_cost_kib: 19 * 1024,
+        t_cost: 2,
+        p_cost: 1,
+    };
+
+    /// Stronger default parameters for new BMKENC04 vaults.
+    pub const V4_DEFAULT: Self = Self {
+        m_cost_kib: 64 * 1024,
+        t_cost: 3,
+        p_cost: 1,
+    };
+
+    pub fn validate(&self) -> Result<(), AppError> {
+        if !(MIN_ARGON2_M_COST_KIB..=MAX_ARGON2_M_COST_KIB).contains(&self.m_cost_kib) {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid KDF memory cost: {} KiB.",
+                self.m_cost_kib
+            )));
+        }
+        if !(MIN_ARGON2_T_COST..=MAX_ARGON2_T_COST).contains(&self.t_cost) {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid KDF time cost: {}.",
+                self.t_cost
+            )));
+        }
+        if !(MIN_ARGON2_P_COST..=MAX_ARGON2_P_COST).contains(&self.p_cost) {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid KDF parallelism: {}.",
+                self.p_cost
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn argon2_kdf(params: KdfParams) -> Result<Argon2<'static>, AppError> {
+    params.validate()?;
+    let argon2_params = Params::new(
+        params.m_cost_kib,
+        params.t_cost,
+        params.p_cost,
         Some(KEY_LEN),
     )
     .map_err(|e| AppError::InvalidInput(format!("Invalid KDF parameters: {e}")))?;
-    Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
+    Ok(Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        argon2_params,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +105,113 @@ enum FormatVersion {
     V1,
     V2,
     V3,
+    V4,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DecryptOptions {
+    pub allow_legacy_unauthenticated: bool,
+}
+
+impl Default for DecryptOptions {
+    fn default() -> Self {
+        Self {
+            allow_legacy_unauthenticated: true,
+        }
+    }
+}
+
+pub fn validate_new_passphrase(passphrase: &str) -> Result<(), AppError> {
+    if passphrase.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Passphrase cannot be empty.".to_string(),
+        ));
+    }
+    if passphrase.chars().count() < MIN_NEW_PASSPHRASE_LEN {
+        return Err(AppError::InvalidInput(format!(
+            "Passphrase must be at least {MIN_NEW_PASSPHRASE_LEN} characters long."
+        )));
+    }
+    Ok(())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+pub fn load_keyfile_hash(path: &Path) -> Result<Zeroizing<[u8; 32]>, AppError> {
+    let meta = fs::metadata(path)
+        .map_err(|e| AppError::InvalidInput(format!("Could not read keyfile: {e}")))?;
+    if meta.len() == 0 {
+        return Err(AppError::InvalidInput(
+            "Keyfile cannot be empty.".to_string(),
+        ));
+    }
+    if meta.len() > MAX_KEYFILE_BYTES {
+        return Err(AppError::InvalidInput(
+            "Keyfile must be 1 MB or smaller.".to_string(),
+        ));
+    }
+    let bytes = Zeroizing::new(fs::read(path)?);
+    let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+    Ok(Zeroizing::new(digest))
+}
+
+pub fn generate_keyfile(path: &Path) -> Result<(), AppError> {
+    let mut bytes = Zeroizing::new([0u8; 64]);
+    getrandom::fill(bytes.as_mut())
+        .map_err(|e| AppError::InvalidInput(format!("Random generation failed: {e}")))?;
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = match opts.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(AppError::InvalidInput(
+                "Keyfile already exists. Choose a new file path to avoid overwriting an existing keyfile."
+                    .to_string(),
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let write_res = file
+        .write_all(bytes.as_slice())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn combine_secret(passphrase: &str, keyfile_hash: Option<&[u8; 32]>) -> Zeroizing<Vec<u8>> {
+    match keyfile_hash {
+        None => Zeroizing::new(passphrase.as_bytes().to_vec()),
+        Some(kf) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"evermark-kdf-v4-keyfile\0");
+            hasher.update((passphrase.len() as u64).to_le_bytes());
+            hasher.update(passphrase.as_bytes());
+            hasher.update(kf);
+            let digest: [u8; 32] = hasher.finalize().into();
+            Zeroizing::new(digest.to_vec())
+        }
+    }
 }
 
 pub fn is_encrypted_file(path: &Path) -> Result<bool, AppError> {
@@ -56,19 +221,29 @@ pub fn is_encrypted_file(path: &Path) -> Result<bool, AppError> {
     let mut file = File::open(path)?;
     let mut buf = [0u8; 8];
     let n = file.read(&mut buf)?;
-    Ok(n == MAGIC_V3.len() && (&buf == MAGIC_V3 || &buf == MAGIC_V2 || &buf == MAGIC_V1))
+    Ok(n == MAGIC_V4.len()
+        && (&buf == MAGIC_V4 || &buf == MAGIC_V3 || &buf == MAGIC_V2 || &buf == MAGIC_V1))
 }
 
 const AUTO_VACUUM_MIN_FREELIST_PAGES: i64 = 64;
 
 #[derive(Clone)]
 pub struct DerivedKey {
+    params: KdfParams,
     salt: [u8; SALT_LEN],
     key: Zeroizing<[u8; KEY_LEN]>,
 }
 
 impl DerivedKey {
+    #[cfg(test)]
     pub fn derive_new(passphrase: &str) -> Result<Self, AppError> {
+        Self::derive_new_with_keyfile(passphrase, None)
+    }
+
+    pub fn derive_new_with_keyfile(
+        passphrase: &str,
+        keyfile_hash: Option<&[u8; 32]>,
+    ) -> Result<Self, AppError> {
         if passphrase.is_empty() {
             return Err(AppError::InvalidInput(
                 "Passphrase cannot be empty.".to_string(),
@@ -77,15 +252,46 @@ impl DerivedKey {
         let mut salt = [0u8; SALT_LEN];
         getrandom::fill(&mut salt)
             .map_err(|e| AppError::InvalidInput(format!("Random generation failed: {e}")))?;
-        Self::derive_with_salt(passphrase, salt)
+        Self::derive_with_params(passphrase, keyfile_hash, salt, KdfParams::V4_DEFAULT)
     }
 
+    #[cfg(test)]
     pub fn derive_with_salt(passphrase: &str, salt: [u8; SALT_LEN]) -> Result<Self, AppError> {
+        Self::derive_with_params(passphrase, None, salt, KdfParams::LEGACY)
+    }
+
+    pub fn derive_with_params(
+        passphrase: &str,
+        keyfile_hash: Option<&[u8; 32]>,
+        salt: [u8; SALT_LEN],
+        params: KdfParams,
+    ) -> Result<Self, AppError> {
+        let secret = combine_secret(passphrase, keyfile_hash);
         let mut key = Zeroizing::new([0u8; KEY_LEN]);
-        argon2_kdf()?
-            .hash_password_into(passphrase.as_bytes(), &salt, key.as_mut())
+        argon2_kdf(params)?
+            .hash_password_into(secret.as_slice(), &salt, key.as_mut())
             .map_err(|e| AppError::InvalidInput(format!("Key derivation failed: {e}")))?;
-        Ok(Self { salt, key })
+        Ok(Self { params, salt, key })
+    }
+
+    pub fn verify_credentials(
+        &self,
+        passphrase: &str,
+        keyfile_hash: Option<&[u8; 32]>,
+    ) -> Result<bool, AppError> {
+        if passphrase.is_empty() {
+            return Ok(false);
+        }
+        let candidate = Self::derive_with_params(passphrase, keyfile_hash, self.salt, self.params)?;
+        Ok(constant_time_eq(
+            candidate.key.as_slice(),
+            self.key.as_slice(),
+        ))
+    }
+
+    #[cfg(test)]
+    pub fn params(&self) -> KdfParams {
+        self.params
     }
 
     #[cfg(test)]
@@ -108,13 +314,29 @@ pub fn encrypt_bytes_with_key(plaintext: &[u8], derived: &DerivedKey) -> Result<
             .finish()
             .map_err(|e| AppError::InvalidInput(format!("Compression failed: {e}")))?,
     );
+    let compressed_len = u32::try_from(compressed.len())
+        .map_err(|_| AppError::InvalidInput("Encrypted payload is too large.".to_string()))?;
 
-    let mut header = [0u8; HEADER_LEN];
-    let salt_start = MAGIC_V3.len();
-    let nonce_start = salt_start + SALT_LEN;
-    header[..salt_start].copy_from_slice(MAGIC_V3);
-    header[salt_start..nonce_start].copy_from_slice(&derived.salt);
-    header[nonce_start..HEADER_LEN].copy_from_slice(&nonce_bytes);
+    let unpadded_len = 4usize
+        .checked_add(compressed.len())
+        .ok_or_else(|| AppError::InvalidInput("Encrypted payload is too large.".to_string()))?;
+    let padded_len = unpadded_len
+        .div_ceil(PADDING_BLOCK_BYTES)
+        .max(1)
+        .checked_mul(PADDING_BLOCK_BYTES)
+        .ok_or_else(|| AppError::InvalidInput("Encrypted payload is too large.".to_string()))?;
+
+    let mut padded = Zeroizing::new(vec![0u8; padded_len]);
+    padded[..4].copy_from_slice(&compressed_len.to_le_bytes());
+    padded[4..4 + compressed.len()].copy_from_slice(compressed.as_slice());
+
+    let mut header = [0u8; V4_HEADER_LEN];
+    header[..8].copy_from_slice(MAGIC_V4);
+    header[8..12].copy_from_slice(&derived.params.m_cost_kib.to_le_bytes());
+    header[12..16].copy_from_slice(&derived.params.t_cost.to_le_bytes());
+    header[16..20].copy_from_slice(&derived.params.p_cost.to_le_bytes());
+    header[20..20 + SALT_LEN].copy_from_slice(&derived.salt);
+    header[20 + SALT_LEN..V4_HEADER_LEN].copy_from_slice(&nonce_bytes);
 
     let cipher = XChaCha20Poly1305::new((&*derived.key).into());
     let nonce = XNonce::from(nonce_bytes);
@@ -122,13 +344,13 @@ pub fn encrypt_bytes_with_key(plaintext: &[u8], derived: &DerivedKey) -> Result<
         .encrypt(
             &nonce,
             Payload {
-                msg: compressed.as_slice(),
+                msg: padded.as_slice(),
                 aad: &header,
             },
         )
         .map_err(|_| AppError::InvalidInput("Encryption failed.".to_string()))?;
 
-    let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
+    let mut out = Vec::with_capacity(V4_HEADER_LEN + ciphertext.len());
     out.extend_from_slice(&header);
     out.extend_from_slice(&ciphertext);
     Ok(out)
@@ -140,18 +362,25 @@ pub fn encrypt_bytes(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, AppE
     encrypt_bytes_with_key(plaintext, &derived)
 }
 
-pub fn decrypt_bytes_with_key(
+fn read_u32_le(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+pub fn decrypt_bytes_with_options(
     data: &[u8],
     passphrase: &str,
-) -> Result<(Zeroizing<Vec<u8>>, DerivedKey), AppError> {
-    if data.len() < HEADER_LEN {
+    keyfile_hash: Option<&[u8; 32]>,
+    options: DecryptOptions,
+) -> Result<(Zeroizing<Vec<u8>>, DerivedKey, bool), AppError> {
+    if data.len() < LEGACY_HEADER_LEN {
         return Err(AppError::InvalidInput(
             "File is not a valid encrypted bookmarks database.".to_string(),
         ));
     }
-    let header = &data[..HEADER_LEN];
-    let magic = &header[..MAGIC_V3.len()];
-    let version = if magic == MAGIC_V3 {
+    let magic = &data[..8];
+    let version = if magic == MAGIC_V4 {
+        FormatVersion::V4
+    } else if magic == MAGIC_V3 {
         FormatVersion::V3
     } else if magic == MAGIC_V2 {
         FormatVersion::V2
@@ -162,16 +391,83 @@ pub fn decrypt_bytes_with_key(
             "File is not a valid encrypted bookmarks database.".to_string(),
         ));
     };
+
+    if matches!(version, FormatVersion::V1 | FormatVersion::V2)
+        && !options.allow_legacy_unauthenticated
+    {
+        return Err(AppError::InvalidInput(
+            "This vault uses a legacy unauthenticated format (v1/v2). Disable 'Strict vault format' in Settings to unlock and upgrade it."
+                .to_string(),
+        ));
+    }
+
+    if version == FormatVersion::V4 {
+        if data.len() < V4_HEADER_LEN {
+            return Err(AppError::InvalidInput(
+                "File is not a valid encrypted bookmarks database.".to_string(),
+            ));
+        }
+        let header = &data[..V4_HEADER_LEN];
+        let params = KdfParams {
+            m_cost_kib: read_u32_le(&header[8..12]),
+            t_cost: read_u32_le(&header[12..16]),
+            p_cost: read_u32_le(&header[16..20]),
+        };
+        params.validate()?;
+        let mut salt = [0u8; SALT_LEN];
+        salt.copy_from_slice(&header[20..20 + SALT_LEN]);
+        let nonce = XNonce::try_from(&header[20 + SALT_LEN..V4_HEADER_LEN])
+            .map_err(|_| AppError::InvalidInput("Invalid nonce length.".to_string()))?;
+        let ciphertext = &data[V4_HEADER_LEN..];
+
+        let derived = DerivedKey::derive_with_params(passphrase, keyfile_hash, salt, params)?;
+        let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+        let decrypted = Zeroizing::new(
+            cipher
+                .decrypt(
+                    &nonce,
+                    Payload {
+                        msg: ciphertext,
+                        aad: header,
+                    },
+                )
+                .map_err(|_| {
+                    AppError::InvalidInput("Incorrect passphrase or keyfile.".to_string())
+                })?,
+        );
+        if decrypted.len() < 4 {
+            return Err(AppError::InvalidInput(
+                "Encrypted payload is corrupted.".to_string(),
+            ));
+        }
+        let compressed_len = read_u32_le(&decrypted[..4]) as usize;
+        let payload_end = 4usize
+            .checked_add(compressed_len)
+            .ok_or_else(|| AppError::InvalidInput("Encrypted payload is corrupted.".to_string()))?;
+        if payload_end > decrypted.len() {
+            return Err(AppError::InvalidInput(
+                "Encrypted payload is corrupted.".to_string(),
+            ));
+        }
+        let mut decoder = ZlibDecoder::new(Cursor::new(&decrypted[4..payload_end]));
+        let mut plaintext = Zeroizing::new(Vec::new());
+        decoder
+            .read_to_end(&mut plaintext)
+            .map_err(|e| AppError::InvalidInput(format!("Decompression failed: {e}")))?;
+        return Ok((plaintext, derived, false));
+    }
+
+    let header = &data[..LEGACY_HEADER_LEN];
     let mut salt = [0u8; SALT_LEN];
     let salt_start = MAGIC_V3.len();
     let nonce_start = salt_start + SALT_LEN;
     salt.copy_from_slice(&header[salt_start..nonce_start]);
-    let nonce = XNonce::try_from(&header[nonce_start..HEADER_LEN])
+    let nonce = XNonce::try_from(&header[nonce_start..LEGACY_HEADER_LEN])
         .map_err(|_| AppError::InvalidInput("Invalid nonce length.".to_string()))?;
-    let ciphertext = &data[HEADER_LEN..];
+    let ciphertext = &data[LEGACY_HEADER_LEN..];
 
-    let derived = DerivedKey::derive_with_salt(passphrase, salt)?;
-    let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+    let derived_legacy = DerivedKey::derive_with_params(passphrase, None, salt, KdfParams::LEGACY)?;
+    let cipher = XChaCha20Poly1305::new((&*derived_legacy.key).into());
     let decrypted_bytes = match version {
         FormatVersion::V3 => cipher.decrypt(
             &nonce,
@@ -181,21 +477,36 @@ pub fn decrypt_bytes_with_key(
             },
         ),
         FormatVersion::V2 | FormatVersion::V1 => cipher.decrypt(&nonce, ciphertext),
+        FormatVersion::V4 => unreachable!(),
     }
     .map_err(|_| AppError::InvalidInput("Incorrect passphrase.".to_string()))?;
     let decrypted = Zeroizing::new(decrypted_bytes);
 
-    match version {
+    let plaintext = match version {
         FormatVersion::V3 | FormatVersion::V2 => {
             let mut decoder = ZlibDecoder::new(Cursor::new(decrypted.as_slice()));
-            let mut plaintext = Zeroizing::new(Vec::new());
+            let mut out = Zeroizing::new(Vec::new());
             decoder
-                .read_to_end(&mut plaintext)
+                .read_to_end(&mut out)
                 .map_err(|e| AppError::InvalidInput(format!("Decompression failed: {e}")))?;
-            Ok((plaintext, derived))
+            out
         }
-        FormatVersion::V1 => Ok((decrypted, derived)),
-    }
+        FormatVersion::V1 => decrypted,
+        FormatVersion::V4 => unreachable!(),
+    };
+
+    let upgraded_key = DerivedKey::derive_new_with_keyfile(passphrase, keyfile_hash)?;
+    Ok((plaintext, upgraded_key, true))
+}
+
+#[cfg(test)]
+pub fn decrypt_bytes_with_key(
+    data: &[u8],
+    passphrase: &str,
+) -> Result<(Zeroizing<Vec<u8>>, DerivedKey), AppError> {
+    let (plaintext, derived, _) =
+        decrypt_bytes_with_options(data, passphrase, None, DecryptOptions::default())?;
+    Ok((plaintext, derived))
 }
 
 #[cfg(test)]
@@ -277,14 +588,25 @@ pub fn serialize_sqlite_bytes(conn: &mut Connection) -> Result<Zeroizing<Vec<u8>
     Ok(Zeroizing::new(data.to_vec()))
 }
 
+pub fn open_encrypted_connection_with_options(
+    path: &Path,
+    passphrase: &str,
+    keyfile_hash: Option<&[u8; 32]>,
+    options: DecryptOptions,
+) -> Result<(Connection, DerivedKey, bool), AppError> {
+    let raw = fs::read(path)?;
+    let (plaintext, derived, needs_upgrade) =
+        decrypt_bytes_with_options(&raw, passphrase, keyfile_hash, options)?;
+    let (conn, dirty) = load_sqlite_from_bytes_with_dirty(plaintext.as_slice())?;
+    Ok((conn, derived, needs_upgrade || dirty))
+}
+
+#[cfg(test)]
 pub fn open_encrypted_connection_with_key(
     path: &Path,
     passphrase: &str,
 ) -> Result<(Connection, DerivedKey, bool), AppError> {
-    let raw = fs::read(path)?;
-    let (plaintext, derived) = decrypt_bytes_with_key(&raw, passphrase)?;
-    let (conn, dirty) = load_sqlite_from_bytes_with_dirty(plaintext.as_slice())?;
-    Ok((conn, derived, dirty))
+    open_encrypted_connection_with_options(path, passphrase, None, DecryptOptions::default())
 }
 
 #[cfg(test)]
@@ -323,8 +645,8 @@ mod tests {
     fn encrypt_and_decrypt_roundtrip() {
         let msg = b"hello bookmarks secret";
         let enc = encrypt_bytes(msg, "correct horse battery staple").unwrap();
-        assert_eq!(&enc[..MAGIC_V3.len()], MAGIC_V3);
-        assert_ne!(&enc[HEADER_LEN..], msg);
+        assert_eq!(&enc[..MAGIC_V4.len()], MAGIC_V4);
+        assert_ne!(&enc[V4_HEADER_LEN..], msg);
         let dec = decrypt_bytes(&enc, "correct horse battery staple").unwrap();
         assert_eq!(dec, msg);
     }
@@ -345,7 +667,7 @@ mod tests {
         let ct = cipher
             .encrypt(&XNonce::from(nonce_bytes), compressed.as_slice())
             .unwrap();
-        let mut legacy = Vec::with_capacity(HEADER_LEN + ct.len());
+        let mut legacy = Vec::with_capacity(LEGACY_HEADER_LEN + ct.len());
         legacy.extend_from_slice(MAGIC_V2);
         legacy.extend_from_slice(&salt);
         legacy.extend_from_slice(&nonce_bytes);
@@ -353,12 +675,46 @@ mod tests {
 
         let dec = decrypt_bytes(&legacy, passphrase).unwrap();
         assert_eq!(dec, msg);
+
+        let strict = decrypt_bytes_with_options(
+            &legacy,
+            passphrase,
+            None,
+            DecryptOptions {
+                allow_legacy_unauthenticated: false,
+            },
+        );
+        assert!(strict.is_err());
     }
 
     #[test]
     fn decrypt_v3_rejects_header_downgrade_or_tampering() {
         let passphrase = "header-aad-password";
-        let enc = encrypt_bytes(b"secret payload", passphrase).unwrap();
+        let salt = [11u8; SALT_LEN];
+        let nonce_bytes = [7u8; NONCE_LEN];
+        let derived = DerivedKey::derive_with_salt(passphrase, salt).unwrap();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(b"secret payload").unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut header = [0u8; LEGACY_HEADER_LEN];
+        header[..MAGIC_V3.len()].copy_from_slice(MAGIC_V3);
+        header[MAGIC_V3.len()..MAGIC_V3.len() + SALT_LEN].copy_from_slice(&salt);
+        header[MAGIC_V3.len() + SALT_LEN..LEGACY_HEADER_LEN].copy_from_slice(&nonce_bytes);
+
+        let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+        let ct = cipher
+            .encrypt(
+                &XNonce::from(nonce_bytes),
+                Payload {
+                    msg: compressed.as_slice(),
+                    aad: &header,
+                },
+            )
+            .unwrap();
+        let mut enc = Vec::with_capacity(LEGACY_HEADER_LEN + ct.len());
+        enc.extend_from_slice(&header);
+        enc.extend_from_slice(&ct);
 
         // Downgrading the magic header from BMKENC03 to BMKENC02 must fail.
         let mut downgraded = enc.clone();
@@ -366,9 +722,23 @@ mod tests {
         assert!(decrypt_bytes(&downgraded, passphrase).is_err());
 
         // Flipping a salt byte in the header must fail AEAD verification.
-        let mut tampered_salt = enc;
+        let mut tampered_salt = enc.clone();
         tampered_salt[MAGIC_V3.len()] ^= 0x01;
         assert!(decrypt_bytes(&tampered_salt, passphrase).is_err());
+
+        // Valid v3 decrypts even in strict mode and flags upgrade to v4.
+        let (pt, upgraded_key, needs_upgrade) = decrypt_bytes_with_options(
+            &enc,
+            passphrase,
+            None,
+            DecryptOptions {
+                allow_legacy_unauthenticated: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(pt.as_slice(), b"secret payload");
+        assert!(needs_upgrade);
+        assert_eq!(upgraded_key.params(), KdfParams::V4_DEFAULT);
     }
 
     #[test]
@@ -394,7 +764,7 @@ mod tests {
         let ct = cipher
             .encrypt(&XNonce::from(nonce_bytes), msg.as_ref())
             .unwrap();
-        let mut legacy = Vec::with_capacity(HEADER_LEN + ct.len());
+        let mut legacy = Vec::with_capacity(LEGACY_HEADER_LEN + ct.len());
         legacy.extend_from_slice(MAGIC_V1);
         legacy.extend_from_slice(&salt);
         legacy.extend_from_slice(&nonce_bytes);
@@ -402,6 +772,16 @@ mod tests {
 
         let dec = decrypt_bytes(&legacy, passphrase).unwrap();
         assert_eq!(dec, msg);
+
+        let strict = decrypt_bytes_with_options(
+            &legacy,
+            passphrase,
+            None,
+            DecryptOptions {
+                allow_legacy_unauthenticated: false,
+            },
+        );
+        assert!(strict.is_err());
     }
 
     #[test]
@@ -552,7 +932,7 @@ mod tests {
         save_encrypted_connection_with_key(&mut conn, &tmp, &derived).unwrap();
         let second_bytes = fs::read(&tmp).unwrap();
 
-        let salt_start = MAGIC_V2.len();
+        let salt_start = MAGIC_V4.len() + V4_PARAMS_LEN;
         let nonce_start = salt_start + SALT_LEN;
         assert_eq!(
             &first_bytes[salt_start..nonce_start],
@@ -561,8 +941,8 @@ mod tests {
         );
         assert_eq!(&first_bytes[salt_start..nonce_start], derived.salt());
         assert_ne!(
-            &first_bytes[nonce_start..HEADER_LEN],
-            &second_bytes[nonce_start..HEADER_LEN],
+            &first_bytes[nonce_start..V4_HEADER_LEN],
+            &second_bytes[nonce_start..V4_HEADER_LEN],
             "each save must use a fresh random nonce"
         );
 
@@ -659,5 +1039,118 @@ mod tests {
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v4_header_aad_rejects_kdf_param_tampering_and_out_of_bounds() {
+        let passphrase = "strong-v4-passphrase";
+        let enc = encrypt_bytes(b"secret v4 payload", passphrase).unwrap();
+        assert_eq!(&enc[..MAGIC_V4.len()], MAGIC_V4);
+
+        // Tampering with KDF m_cost in header must fail AEAD verification.
+        let mut tampered_m = enc.clone();
+        tampered_m[8] ^= 0x01;
+        assert!(decrypt_bytes(&tampered_m, passphrase).is_err());
+
+        // Downgrading magic must fail.
+        let mut downgraded = enc.clone();
+        downgraded[..MAGIC_V3.len()].copy_from_slice(MAGIC_V3);
+        assert!(decrypt_bytes(&downgraded, passphrase).is_err());
+
+        // Out-of-bounds KDF params must be rejected before allocation.
+        let mut huge_m = enc;
+        huge_m[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decrypt_bytes(&huge_m, passphrase).is_err());
+    }
+
+    #[test]
+    fn v4_pads_ciphertext_to_4kib_buckets() {
+        let derived = DerivedKey::derive_new("padding-bucket-pass").unwrap();
+        let small = encrypt_bytes_with_key(b"a", &derived).unwrap();
+        let medium = encrypt_bytes_with_key(&[0x42u8; 500], &derived).unwrap();
+        let overhead = V4_HEADER_LEN + 16;
+        assert_eq!((small.len() - overhead) % PADDING_BLOCK_BYTES, 0);
+        assert_eq!(small.len(), medium.len());
+    }
+
+    #[test]
+    fn keyfile_2fa_roundtrip_and_credential_verification() {
+        let dir =
+            std::env::temp_dir().join(format!("bookmarks_keyfile_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let kf_path = dir.join("evermark.key");
+        let wrong_kf_path = dir.join("wrong.key");
+
+        generate_keyfile(&kf_path).unwrap();
+        generate_keyfile(&wrong_kf_path).unwrap();
+        let original = fs::read(&kf_path).unwrap();
+        assert_eq!(original.len(), 64);
+        assert!(generate_keyfile(&kf_path).is_err());
+        assert_eq!(fs::read(&kf_path).unwrap(), original);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&kf_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let kf_hash = load_keyfile_hash(&kf_path).unwrap();
+        let wrong_hash = load_keyfile_hash(&wrong_kf_path).unwrap();
+        let passphrase = "correct-horse-battery";
+
+        let derived = DerivedKey::derive_new_with_keyfile(passphrase, Some(&kf_hash)).unwrap();
+        assert!(
+            derived
+                .verify_credentials(passphrase, Some(&kf_hash))
+                .unwrap()
+        );
+        assert!(!derived.verify_credentials(passphrase, None).unwrap());
+        assert!(
+            !derived
+                .verify_credentials(passphrase, Some(&wrong_hash))
+                .unwrap()
+        );
+        assert!(
+            !derived
+                .verify_credentials("wrong-passphrase", Some(&kf_hash))
+                .unwrap()
+        );
+
+        let enc = encrypt_bytes_with_key(b"2fa payload", &derived).unwrap();
+        let (pt, _, needs_upgrade) = decrypt_bytes_with_options(
+            &enc,
+            passphrase,
+            Some(&kf_hash),
+            DecryptOptions {
+                allow_legacy_unauthenticated: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(pt.as_slice(), b"2fa payload");
+        assert!(!needs_upgrade);
+
+        assert!(
+            decrypt_bytes_with_options(&enc, passphrase, None, DecryptOptions::default()).is_err()
+        );
+        assert!(
+            decrypt_bytes_with_options(
+                &enc,
+                passphrase,
+                Some(&wrong_hash),
+                DecryptOptions::default()
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_new_passphrase_enforces_min_length() {
+        assert!(validate_new_passphrase("").is_err());
+        assert!(validate_new_passphrase("short").is_err());
+        assert!(validate_new_passphrase("11charslong").is_err());
+        assert!(validate_new_passphrase("12charslong!").is_ok());
     }
 }
