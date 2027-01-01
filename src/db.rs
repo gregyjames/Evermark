@@ -235,6 +235,8 @@ pub fn init_db_with_dirty(conn: &Connection) -> Result<bool, AppError> {
     conn.execute_batch(
         "PRAGMA auto_vacuum = INCREMENTAL;
         PRAGMA foreign_keys = ON;
+        PRAGMA secure_delete = ON;
+        PRAGMA temp_store = MEMORY;
 
         CREATE TABLE IF NOT EXISTS icons (
             id      INTEGER PRIMARY KEY,
@@ -4712,5 +4714,21 @@ Good: [End](evermark://bookmark/15)
                 .any(|edge| edge.source == c && edge.target == a && edge.in_note)
         );
         assert!(g2.edges.iter().any(|edge| edge.is_manual));
+    }
+
+    #[test]
+    fn init_db_enables_secure_delete_and_memory_temp_store() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+
+        let secure_delete: i64 = conn
+            .query_row("PRAGMA secure_delete;", [], |r| r.get(0))
+            .unwrap();
+        let temp_store: i64 = conn
+            .query_row("PRAGMA temp_store;", [], |r| r.get(0))
+            .unwrap();
+
+        assert_eq!(secure_delete, 1);
+        assert_eq!(temp_store, 2);
     }
 }
