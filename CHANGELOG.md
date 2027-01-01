@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.2](https://github.com/gregyjames/Evermark/compare/v1.0.1...v1.0.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **crypto:** enable SQLite secure_delete, in-memory temp_store, and sidecar cleanup ([#49](https://github.com/gregyjames/Evermark/issues/49)) ([1783a98](https://github.com/gregyjames/Evermark/commit/1783a9831a3b38beba53b0e5eaa0ab2d3712a069))
+* **crypto:** harden vault encryption with BMKENC04, keyfile 2FA, and strict format mode ([#47](https://github.com/gregyjames/Evermark/issues/47)) ([d39fc82](https://github.com/gregyjames/Evermark/commit/d39fc82bd73ce15198ed388f8b0f45c507db7e95))
+* **deps:** update zbus to 5.19.3 to resolve RUSTSEC-2026-0752 ([d9821d5](https://github.com/gregyjames/Evermark/commit/d9821d5f2e9669342e64b858e9b2659e1457dcde))
+* **security:** harden process memory, page-lock derived keys, and zeroize secrets ([#50](https://github.com/gregyjames/Evermark/issues/50)) ([5d4dcbe](https://github.com/gregyjames/Evermark/commit/5d4dcbe338deb04b6ab66e56859c1d91fec8c765))
+
 ## [1.0.1](https://github.com/gregyjames/Evermark/compare/v1.0.0...v1.0.1) (2026-12-31)
 
 
