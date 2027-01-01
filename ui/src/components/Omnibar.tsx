@@ -4,11 +4,13 @@ import {
   clearRelatedToFilter,
   importViaDialog,
   openCreateMode,
+  openGraphForBookmark,
   refreshBookmarks,
   relatedToTitle,
   reloadAll,
   resetDeleteConfirm,
   scheduleSearchRefresh,
+  selectedBookmark,
   setCollectionFilter,
   setState,
   setStatus,
@@ -55,29 +57,16 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
   });
 
   const lensChips = createMemo(() => {
-    const chips: Array<{ label: string; onClick: () => void }> = [];
-    if (state.filter.collection.type === "folder") {
-      const folderId = state.filter.collection.value;
-      const f = state.folders.find((x) => x.id === folderId);
-      if (f) {
-        chips.push({
-          label: `folder:${f.name} ×`,
-          onClick: () => {
-            setCollectionFilter({ type: "all" });
-            void refreshBookmarks();
-          },
-        });
-      }
-    }
+    const nonFolderChips: Array<{ label: string; onClick: () => void }> = [];
     if (state.filter.relatedTo != null) {
       const label = relatedToTitle() ?? `#${state.filter.relatedTo}`;
-      chips.push({
+      nonFolderChips.push({
         label: `related: ${label} ×`,
         onClick: () => clearRelatedToFilter(),
       });
     }
     if (state.filter.domain) {
-      chips.push({
+      nonFolderChips.push({
         label: `site:${state.filter.domain} ×`,
         onClick: () => {
           setState((d) => {
@@ -91,7 +80,7 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
     const linkFilterTokens = ["is:linked", "is:unlinked", "has:broken-links"] as const;
     for (const token of linkFilterTokens) {
       if (queryTokens.some((t) => t.toLowerCase() === token)) {
-        chips.push({
+        nonFolderChips.push({
           label: `${token} ×`,
           onClick: () => {
             const nextQuery = state.filter.query
@@ -107,17 +96,38 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
       }
     }
     for (const tag of state.filter.tags) {
-      chips.push({
+      nonFolderChips.push({
         label: `#${tag} ×`,
         onClick: () => toggleTagFilter(tag),
       });
     }
+
+    const chips: Array<{ label: string; onClick: () => void }> = [];
+    if (state.filter.collection.type === "folder" && nonFolderChips.length > 0) {
+      const folderId = state.filter.collection.value;
+      const f = state.folders.find((x) => x.id === folderId);
+      if (f) {
+        chips.push({
+          label: `folder:${f.name} ×`,
+          onClick: () => {
+            setCollectionFilter({ type: "all" });
+            void refreshBookmarks();
+          },
+        });
+      }
+    }
+    chips.push(...nonFolderChips);
     return chips;
   });
 
   const countText = () => {
     const n = state.bookmarks.length;
     return `${n} ${n === 1 ? "link" : "links"}`;
+  };
+
+  const canOpenGraph = () => {
+    const bm = selectedBookmark();
+    return bm != null && bm.deletedAt == null;
   };
 
   return (
@@ -162,7 +172,12 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
             <span class="kbd-hint">Space</span>
           </span>
         </button>
-        <button id="btn-new" class="btn btn-ghost tip-host" type="button" onClick={openCreateMode}>
+        <button
+          id="btn-new"
+          class="btn btn-primary tip-host"
+          type="button"
+          onClick={openCreateMode}
+        >
           <Icon id="ic-plus" class="ico ico-sm" />
           <span>New</span>
           <span class="ui-tip" aria-hidden="true">
@@ -172,7 +187,7 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
         </button>
         <button
           id="btn-import"
-          class="btn btn-primary tip-host"
+          class="btn btn-ghost tip-host"
           type="button"
           onClick={() => void importViaDialog()}
         >
@@ -221,6 +236,25 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
               </button>
             </Show>
           </div>
+        </div>
+        <div class="stage-header-controls">
+          <button
+            id="btn-stage-graph"
+            type="button"
+            class="btn btn-ghost tip-host"
+            disabled={!canOpenGraph()}
+            onClick={() => {
+              const bm = selectedBookmark();
+              if (bm && bm.deletedAt == null) openGraphForBookmark(bm.id);
+            }}
+          >
+            <Icon id="ic-graph" class="ico ico-sm" />
+            <span>Graph</span>
+            <span class="ui-tip ui-tip-right" aria-hidden="true">
+              <span>Neighborhood graph</span>
+              <span class="kbd-hint">G</span>
+            </span>
+          </button>
         </div>
       </div>
 

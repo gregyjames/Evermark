@@ -12,10 +12,8 @@
   height: 100%;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 18px;
-  box-shadow:
-    var(--stage-shadow),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--stage-shadow), var(--stage-highlight);
   overflow: hidden;
 }
 
@@ -25,7 +23,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 18px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
@@ -41,27 +39,34 @@
   gap: 8px;
   background: var(--canvas);
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: var(--radius-md);
   padding: 7px 12px;
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.05);
   transition:
-    border-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    box-shadow 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    background-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
+    border-color 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out),
+    background-color 200ms var(--ease-out);
 }
 
 /* Editorial Stage Header */
 .stage-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 22px 15px;
+  padding: 14px 18px 12px;
   border-bottom: 1px solid var(--border);
 }
 
 .stage-header-text {
   min-width: 0;
+}
+
+.stage-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .stage-breadcrumb {
@@ -83,10 +88,11 @@
 
 .stage-title {
   margin: 0;
-  font-size: 25px;
-  line-height: 1.12;
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 1.15;
   font-weight: 600;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.028em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -122,7 +128,7 @@
   color: var(--muted);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 1px 5px;
   flex-shrink: 0;
 }
@@ -144,7 +150,7 @@
 .btn {
   appearance: none;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   padding: 6px 11px;
   display: inline-flex;
   align-items: center;
@@ -155,20 +161,26 @@
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    border-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    color 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    transform 160ms cubic-bezier(0.32, 0.72, 0, 1);
+    background-color 200ms var(--ease-out),
+    border-color 200ms var(--ease-out),
+    color 200ms var(--ease-out),
+    transform 150ms var(--ease-out);
 }
 
 .btn:active {
   transform: scale(0.97);
 }
 
+.btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+
 .btn-primary {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .btn-primary:hover {
@@ -204,7 +216,7 @@
   font-size: 11px;
   color: var(--muted);
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .btn-link:hover {
@@ -351,13 +363,13 @@
   box-sizing: border-box;
   padding: 8px 14px;
   border: 1px solid transparent;
-  border-radius: 11px;
+  border-radius: var(--radius-md);
   cursor: pointer;
   user-select: none;
   transition:
-    background-color 180ms cubic-bezier(0.32, 0.72, 0, 1),
-    border-color 180ms cubic-bezier(0.32, 0.72, 0, 1),
-    box-shadow 180ms cubic-bezier(0.32, 0.72, 0, 1);
+    background-color 180ms var(--ease-out),
+    border-color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
 }
 
 .bm-row::before {
@@ -378,12 +390,12 @@
 
 .bm-row:hover {
   background: var(--row-hover);
-  border-color: var(--border);
+  border-color: transparent;
 }
 
 .bm-row.selected {
   background: var(--accent-wash);
-  border-color: var(--tag-border);
+  border-color: var(--accent-border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
@@ -418,16 +430,15 @@
 }
 
 .bm-monogram {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  box-shadow: var(--card-shadow);
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -435,14 +446,13 @@
 }
 
 .bm-favicon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   object-fit: contain;
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  box-shadow: var(--card-shadow);
   padding: 4px;
 }
 
@@ -461,6 +471,16 @@
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+}
+
+.bm-date {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: 4px;
 }
 
 .bm-quick-actions {
@@ -491,16 +511,16 @@
   color: var(--muted);
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   transition:
-    background-color 140ms cubic-bezier(0.32, 0.72, 0, 1),
-    color 140ms cubic-bezier(0.32, 0.72, 0, 1),
-    border-color 140ms cubic-bezier(0.32, 0.72, 0, 1),
-    transform 120ms cubic-bezier(0.32, 0.72, 0, 1);
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
 }
 
 .quick-act-btn:active {
@@ -568,10 +588,8 @@
   height: 48px;
   border-radius: 14px;
   background: var(--accent-wash);
-  border: 1px solid var(--tag-border);
-  box-shadow:
-    0 0 0 5px var(--accent-wash),
-    var(--card-shadow);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--card-shadow);
   color: var(--accent);
   display: flex;
   align-items: center;

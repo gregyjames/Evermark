@@ -117,15 +117,18 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
   const sublineOf = (bm: BookmarkRow) => {
     const parts: string[] = [];
     if (bm.domain) parts.push(bm.domain);
+    if (bm.deletedAt == null && state.filter.collection.type !== "folder" && bm.folderPath) {
+      parts.push(bm.folderPath);
+    }
+    return parts.join(" · ");
+  };
+
+  const dateLabelOf = (bm: BookmarkRow) => {
     if (bm.deletedAt != null) {
       const deleted = formatDate(bm.deletedAt);
-      if (deleted) parts.push(`Deleted ${deleted}`);
-      return parts.join(" · ");
+      return deleted ? `Deleted ${deleted}` : "";
     }
-    if (bm.folderPath) parts.push(bm.folderPath);
-    const added = formatDate(bm.dateAdded);
-    if (added) parts.push(added);
-    return parts.join(" · ");
+    return formatDate(bm.dateAdded) || "";
   };
 
   return (
@@ -299,6 +302,7 @@ export function BookmarkList(props: { listRef?: (el: HTMLDivElement) => void }) 
                         </button>
                       )}
                     </For>
+                    <Show when={dateLabelOf(bm)}>{(d) => <span class="bm-date">{d()}</span>}</Show>
 
                     <div class="bm-quick-actions">
                       <Show

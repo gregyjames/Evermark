@@ -49,6 +49,36 @@ describe("BookmarkList", () => {
     expect(container.textContent).toContain("docs.solidjs.com");
     expect(mustQuery(container, ".bm-monogram").textContent).toBe("D");
 
+    setState((d) => {
+      d.bookmarks = [
+        makeBookmark({
+          id: 1,
+          title: "Folder Item",
+          domain: "example.com",
+          folderPath: "Engineering",
+          dateAdded: 1_700_000_000_000_000,
+        }),
+      ];
+      d.filter.collection = { type: "folder", value: 1 };
+    });
+    flush();
+    expect(mustQuery(container, ".bm-subline").textContent).toBe("example.com");
+    expect(mustQuery(container, ".bm-date").textContent).toBeTruthy();
+
+    setState((d) => {
+      d.filter.collection = { type: "all" };
+      d.bookmarks = [
+        makeBookmark({
+          id: 2,
+          title: "With Icon",
+          url: "https://icon.example",
+          domain: "icon.example",
+          iconUri: "https://icon.example/favicon.ico",
+        }),
+      ];
+    });
+    flush();
+
     const img = mustQuery<HTMLImageElement>(container, ".bm-favicon");
     expect(img.getAttribute("src")).toBe("https://icon.example/favicon.ico");
     img.dispatchEvent(new Event("error"));
