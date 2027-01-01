@@ -4,11 +4,13 @@ import {
   clearRelatedToFilter,
   importViaDialog,
   openCreateMode,
+  openGraphForBookmark,
   refreshBookmarks,
   relatedToTitle,
   reloadAll,
   resetDeleteConfirm,
   scheduleSearchRefresh,
+  selectedBookmark,
   setCollectionFilter,
   setState,
   setStatus,
@@ -123,6 +125,11 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
     return `${n} ${n === 1 ? "link" : "links"}`;
   };
 
+  const canOpenGraph = () => {
+    const bm = selectedBookmark();
+    return bm != null && bm.deletedAt == null;
+  };
+
   return (
     <>
       <header class="omnibar" data-tauri-drag-region>
@@ -229,6 +236,25 @@ export function Omnibar(props: { searchRef?: (el: HTMLInputElement) => void }) {
               </button>
             </Show>
           </div>
+        </div>
+        <div class="stage-header-controls">
+          <button
+            id="btn-stage-graph"
+            type="button"
+            class="btn btn-ghost tip-host"
+            disabled={!canOpenGraph()}
+            onClick={() => {
+              const bm = selectedBookmark();
+              if (bm && bm.deletedAt == null) openGraphForBookmark(bm.id);
+            }}
+          >
+            <Icon id="ic-graph" class="ico ico-sm" />
+            <span>Graph</span>
+            <span class="ui-tip ui-tip-right" aria-hidden="true">
+              <span>Neighborhood graph</span>
+              <span class="kbd-hint">G</span>
+            </span>
+          </button>
         </div>
       </div>
 

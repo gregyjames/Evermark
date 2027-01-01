@@ -1,7 +1,7 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Omnibar } from "../components/Omnibar";
-import { setRelatedToTitle, setState, state } from "../store";
+import { graphCenterId, graphModalOpen, setRelatedToTitle, setState, state } from "../store";
 import { makeBookmark, makeFolder, mockTauri, resetMockTauri, resetStore } from "./mockTauri";
 import { cleanupMounts, click, mount, mustQuery, setInputValue, settle } from "./testUtils";
 
@@ -217,5 +217,22 @@ describe("Omnibar", () => {
     await settle();
     expect(mockTauri.emptyTrash).toHaveBeenCalledTimes(1);
     expect(mockTauri.getOverview).toHaveBeenCalled();
+  });
+
+  it("opens neighborhood graph for selected bookmark and disables when none selected", () => {
+    const container = mount(() => <Omnibar />);
+    const graphBtn = mustQuery<HTMLButtonElement>(container, "#btn-stage-graph");
+    expect(graphBtn.disabled).toBe(true);
+
+    setState((d) => {
+      d.bookmarks = [makeBookmark({ id: 42, title: "Graph Node" })];
+      d.selectedIndex = 0;
+    });
+    flush();
+
+    expect(graphBtn.disabled).toBe(false);
+    click(graphBtn);
+    expect(graphModalOpen()).toBe(true);
+    expect(graphCenterId()).toBe(42);
   });
 });
