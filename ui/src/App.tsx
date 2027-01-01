@@ -339,11 +339,13 @@ export function App() {
     };
   });
 
+  const isVaultOverlayOpen = () => welcomeOpen() || authMode() != null;
+
   return (
     <>
       <SvgSprite />
 
-      <div class="app-shell">
+      <div class={["app-shell", { "is-vault-blocked": isVaultOverlayOpen() }]}>
         <Sidebar />
         <main class="stage-wrap">
           <div class="stage">
