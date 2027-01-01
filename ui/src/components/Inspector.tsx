@@ -1132,6 +1132,12 @@ export function Inspector() {
 
         <Show when={coverUri() && !coverFailed()}>
           <div class="cover-hero">
+            <img
+              class="cover-ambient-glow"
+              src={coverUri() ?? undefined}
+              alt=""
+              aria-hidden="true"
+            />
             <div id="cover-frame" class="cover-frame">
               <img
                 id="insp-cover-img"
