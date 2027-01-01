@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -566,6 +566,22 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
         return Err(err.into());
     }
     Ok(())
+}
+
+pub fn sqlite_sidecar_paths(db_path: &Path) -> [PathBuf; 3] {
+    ["-wal", "-shm", "-journal"].map(|suffix| {
+        let mut os = db_path.as_os_str().to_os_string();
+        os.push(suffix);
+        PathBuf::from(os)
+    })
+}
+
+pub fn remove_sqlite_sidecars(db_path: &Path) {
+    for sidecar in sqlite_sidecar_paths(db_path) {
+        if sidecar.symlink_metadata().is_ok() {
+            let _ = fs::remove_file(&sidecar);
+        }
+    }
 }
 
 pub fn load_sqlite_from_bytes(plaintext: &[u8]) -> Result<Connection, AppError> {
@@ -1171,5 +1187,61 @@ mod tests {
         assert!(validate_new_passphrase("short").is_err());
         assert!(validate_new_passphrase("11charslong").is_err());
         assert!(validate_new_passphrase("12charslong!").is_ok());
+    }
+
+    #[test]
+    fn remove_sqlite_sidecars_deletes_wal_shm_and_journal_only() {
+        let dir = std::env::temp_dir().join(format!("evermark_sidecars_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let db_path = dir.join("bookmarks.db");
+        let wal = dir.join("bookmarks.db-wal");
+        let shm = dir.join("bookmarks.db-shm");
+        let journal = dir.join("bookmarks.db-journal");
+        let other = dir.join("unrelated.txt");
+
+        for p in [&db_path, &wal, &shm, &journal, &other] {
+            fs::write(p, b"test").unwrap();
+        }
+
+        remove_sqlite_sidecars(&db_path);
+
+        assert!(db_path.exists());
+        assert!(other.exists());
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+        assert!(!journal.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serialize_sqlite_bytes_does_not_retain_permanently_deleted_data() {
+        let canary = "CANARY_SECRET_TOKEN_987654321";
+        let mut conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+
+        let id = db::create_bookmark(
+            &conn,
+            &CreateBookmarkInput {
+                title: canary.to_string(),
+                url: format!("https://example.com/{canary}"),
+                folder_id: None,
+                notes: Some(canary.to_string()),
+                icon_uri: None,
+                thumbnail_uri: None,
+                tags: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        db::permanently_delete_bookmark(&conn, id).unwrap();
+        let bytes = serialize_sqlite_bytes(&mut conn).unwrap();
+        let needle = canary.as_bytes();
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle),
+            "deleted bookmark canary should be zeroed from serialized SQLite bytes"
+        );
     }
 }

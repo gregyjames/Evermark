@@ -541,6 +541,16 @@ fn resolve_keyfile_hash(keyfile_path: Option<&str>) -> Result<Option<Zeroizing<[
         .map_err(|e| e.to_string())
 }
 
+fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a_canon), Ok(b_canon)) => a_canon == b_canon,
+        _ => false,
+    }
+}
+
 fn ensure_keyfile_is_not_db(db_path: &Path, keyfile_path: Option<&str>) -> Result<(), String> {
     let Some(raw) = keyfile_path else {
         return Ok(());
@@ -549,12 +559,16 @@ fn ensure_keyfile_is_not_db(db_path: &Path, keyfile_path: Option<&str>) -> Resul
         return Ok(());
     }
     let kf_path = Path::new(raw);
-    let same = match (fs::canonicalize(db_path), fs::canonicalize(kf_path)) {
-        (Ok(db_canon), Ok(kf_canon)) => db_canon == kf_canon,
-        _ => db_path == kf_path,
-    };
-    if same {
+    if paths_refer_to_same_file(db_path, kf_path) {
         return Err("Keyfile cannot be the same file as the vault database.".to_string());
+    }
+    for sidecar in crypto::sqlite_sidecar_paths(db_path) {
+        if paths_refer_to_same_file(&sidecar, kf_path) {
+            return Err(
+                "Keyfile cannot use a SQLite sidecar filename (-wal, -shm, or -journal) for this vault."
+                    .to_string(),
+            );
+        }
     }
     Ok(())
 }
@@ -723,10 +737,12 @@ fn encrypt_database(
             session.mode = DbMode::Unopened;
             if let Err(err) = crypto::atomic_write(Path::new(&path), &encrypted) {
                 if let Ok(conn) = Connection::open(&path) {
+                    let _ = db::init_db(&conn);
                     session.mode = DbMode::Plain { conn };
                 }
                 return Err(err.to_string());
             }
+            crypto::remove_sqlite_sidecars(Path::new(&path));
 
             session.mode = DbMode::EncryptedUnlocked {
                 conn: mem_conn,
@@ -2038,11 +2054,21 @@ mod tests {
         assert!(ensure_keyfile_is_not_db(&db_path, kf_path.to_str()).is_ok());
         assert!(ensure_keyfile_is_not_db(&db_path, db_path.to_str()).is_err());
 
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = base_dir.join(format!("vault.db{suffix}"));
+            fs::write(&sidecar, b"sidecar").unwrap();
+            assert!(ensure_keyfile_is_not_db(&db_path, sidecar.to_str()).is_err());
+        }
+
         #[cfg(unix)]
         {
             let link_path = base_dir.join("vault-link.key");
             std::os::unix::fs::symlink(&db_path, &link_path).unwrap();
             assert!(ensure_keyfile_is_not_db(&db_path, link_path.to_str()).is_err());
+
+            let journal_link = base_dir.join("journal-link.key");
+            std::os::unix::fs::symlink(base_dir.join("vault.db-journal"), &journal_link).unwrap();
+            assert!(ensure_keyfile_is_not_db(&db_path, journal_link.to_str()).is_err());
         }
 
         let _ = fs::remove_dir_all(&base_dir);
