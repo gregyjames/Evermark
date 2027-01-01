@@ -152,6 +152,32 @@ describe("Omnibar", () => {
     expect(lensBar.classList.contains("hidden")).toBe(true);
   });
 
+  it("hides lens bar when browsing a folder alone and shows folder chip with other filters", () => {
+    setState((d) => {
+      d.folders = [makeFolder({ id: 5, name: "Docs" })];
+      d.filter = {
+        collection: { type: "folder", value: 5 },
+        query: "",
+        tags: [],
+        domain: null,
+        relatedTo: null,
+      };
+    });
+    flush();
+
+    const container = mount(() => <Omnibar />);
+    const lensBar = mustQuery(container, "#lens-bar");
+    expect(lensBar.classList.contains("hidden")).toBe(true);
+
+    setState((d) => {
+      d.filter.tags = ["ui"];
+    });
+    flush();
+    expect(lensBar.classList.contains("hidden")).toBe(false);
+    expect(lensBar.textContent).toContain("folder:Docs");
+    expect(lensBar.textContent).toContain("#ui");
+  });
+
   it("handles Inspect, New, Import, and two-step Empty Trash buttons", async () => {
     const container = mount(() => <Omnibar />);
     const inspectBtn = mustQuery<HTMLButtonElement>(container, "#btn-inspect");
@@ -166,6 +192,8 @@ describe("Omnibar", () => {
 
     click(mustQuery(container, "#btn-new"));
     expect(state.inspectorMode).toBe("create");
+    expect(mustQuery(container, "#btn-new").classList.contains("btn-primary")).toBe(true);
+    expect(mustQuery(container, "#btn-import").classList.contains("btn-ghost")).toBe(true);
 
     click(mustQuery(container, "#btn-import"));
     await settle();
