@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::db;
 use crate::error::AppError;
+use crate::memlock::LockedKey;
 
 const MAGIC_V1: &[u8; 8] = b"BMKENC01";
 const MAGIC_V2: &[u8; 8] = b"BMKENC02";
@@ -208,7 +209,7 @@ fn combine_secret(passphrase: &str, keyfile_hash: Option<&[u8; 32]>) -> Zeroizin
             hasher.update((passphrase.len() as u64).to_le_bytes());
             hasher.update(passphrase.as_bytes());
             hasher.update(kf);
-            let digest: [u8; 32] = hasher.finalize().into();
+            let digest = Zeroizing::new(<[u8; 32]>::from(hasher.finalize()));
             Zeroizing::new(digest.to_vec())
         }
     }
@@ -230,8 +231,18 @@ const AUTO_VACUUM_MIN_FREELIST_PAGES: i64 = 64;
 #[derive(Clone)]
 pub struct DerivedKey {
     params: KdfParams,
-    salt: [u8; SALT_LEN],
-    key: Zeroizing<[u8; KEY_LEN]>,
+    salt: Zeroizing<[u8; SALT_LEN]>,
+    key: LockedKey,
+}
+
+impl std::fmt::Debug for DerivedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DerivedKey")
+            .field("params", &self.params)
+            .field("salt", &"[REDACTED]")
+            .field("key", &self.key)
+            .finish()
+    }
 }
 
 impl DerivedKey {
@@ -267,11 +278,15 @@ impl DerivedKey {
         params: KdfParams,
     ) -> Result<Self, AppError> {
         let secret = combine_secret(passphrase, keyfile_hash);
-        let mut key = Zeroizing::new([0u8; KEY_LEN]);
+        let mut key = LockedKey::zeroed();
         argon2_kdf(params)?
             .hash_password_into(secret.as_slice(), &salt, key.as_mut())
             .map_err(|e| AppError::InvalidInput(format!("Key derivation failed: {e}")))?;
-        Ok(Self { params, salt, key })
+        Ok(Self {
+            params,
+            salt: Zeroizing::new(salt),
+            key,
+        })
     }
 
     pub fn verify_credentials(
@@ -282,7 +297,8 @@ impl DerivedKey {
         if passphrase.is_empty() {
             return Ok(false);
         }
-        let candidate = Self::derive_with_params(passphrase, keyfile_hash, self.salt, self.params)?;
+        let candidate =
+            Self::derive_with_params(passphrase, keyfile_hash, *self.salt, self.params)?;
         Ok(constant_time_eq(
             candidate.key.as_slice(),
             self.key.as_slice(),
@@ -335,10 +351,10 @@ pub fn encrypt_bytes_with_key(plaintext: &[u8], derived: &DerivedKey) -> Result<
     header[8..12].copy_from_slice(&derived.params.m_cost_kib.to_le_bytes());
     header[12..16].copy_from_slice(&derived.params.t_cost.to_le_bytes());
     header[16..20].copy_from_slice(&derived.params.p_cost.to_le_bytes());
-    header[20..20 + SALT_LEN].copy_from_slice(&derived.salt);
+    header[20..20 + SALT_LEN].copy_from_slice(derived.salt.as_slice());
     header[20 + SALT_LEN..V4_HEADER_LEN].copy_from_slice(&nonce_bytes);
 
-    let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+    let cipher = XChaCha20Poly1305::new(derived.key.as_bytes().into());
     let nonce = XNonce::from(nonce_bytes);
     let ciphertext = cipher
         .encrypt(
@@ -421,7 +437,7 @@ pub fn decrypt_bytes_with_options(
         let ciphertext = &data[V4_HEADER_LEN..];
 
         let derived = DerivedKey::derive_with_params(passphrase, keyfile_hash, salt, params)?;
-        let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+        let cipher = XChaCha20Poly1305::new(derived.key.as_bytes().into());
         let decrypted = Zeroizing::new(
             cipher
                 .decrypt(
@@ -474,7 +490,7 @@ pub fn decrypt_bytes_with_options(
     let ciphertext = &data[LEGACY_HEADER_LEN..];
 
     let derived_legacy = DerivedKey::derive_with_params(passphrase, None, salt, KdfParams::LEGACY)?;
-    let cipher = XChaCha20Poly1305::new((&*derived_legacy.key).into());
+    let cipher = XChaCha20Poly1305::new(derived_legacy.key.as_bytes().into());
     let decrypted_bytes = match version {
         FormatVersion::V3 => cipher.decrypt(
             &nonce,
@@ -686,7 +702,7 @@ mod tests {
         encoder.write_all(msg).unwrap();
         let compressed = encoder.finish().unwrap();
 
-        let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+        let cipher = XChaCha20Poly1305::new(derived.key.as_bytes().into());
         let ct = cipher
             .encrypt(&XNonce::from(nonce_bytes), compressed.as_slice())
             .unwrap();
@@ -725,7 +741,7 @@ mod tests {
         header[MAGIC_V3.len()..MAGIC_V3.len() + SALT_LEN].copy_from_slice(&salt);
         header[MAGIC_V3.len() + SALT_LEN..LEGACY_HEADER_LEN].copy_from_slice(&nonce_bytes);
 
-        let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+        let cipher = XChaCha20Poly1305::new(derived.key.as_bytes().into());
         let ct = cipher
             .encrypt(
                 &XNonce::from(nonce_bytes),
@@ -785,7 +801,7 @@ mod tests {
         Argon2::default()
             .hash_password_into(passphrase.as_bytes(), &salt, &mut default_key)
             .unwrap();
-        assert_eq!(*pinned.key, default_key);
+        assert_eq!(pinned.key.as_bytes(), &default_key);
     }
 
     #[test]
@@ -795,7 +811,7 @@ mod tests {
         let salt = [7u8; SALT_LEN];
         let nonce_bytes = [3u8; NONCE_LEN];
         let derived = DerivedKey::derive_with_salt(passphrase, salt).unwrap();
-        let cipher = XChaCha20Poly1305::new((&*derived.key).into());
+        let cipher = XChaCha20Poly1305::new(derived.key.as_bytes().into());
         let ct = cipher
             .encrypt(&XNonce::from(nonce_bytes), msg.as_ref())
             .unwrap();
