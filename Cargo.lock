@@ -340,6 +340,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.4",
  "ico",
+ "libc",
  "png",
  "reqwest",
  "rusqlite",

@@ -356,7 +356,7 @@ fn spawn_auto_lock_worker(
 struct AppState {
     session: Arc<Mutex<DbSession>>,
     flusher: FlushCoordinator,
-    bridge_token: Option<String>,
+    bridge_token: Option<Arc<Zeroizing<String>>>,
     auto_lock: Arc<AutoLockState>,
     settings: Arc<Mutex<AppSettings>>,
     settings_path: Arc<Mutex<Option<PathBuf>>>,
@@ -384,7 +384,8 @@ struct BridgeInfo {
 fn get_bridge_info(state: State<'_, AppState>) -> Result<BridgeInfo, String> {
     let token = state
         .bridge_token
-        .clone()
+        .as_ref()
+        .map(|t| t.as_str().to_string())
         .ok_or_else(|| "Local bridge is disabled.".to_string())?;
     Ok(BridgeInfo {
         port: bridge::BRIDGE_PORT,
@@ -590,6 +591,7 @@ fn unlock_database(
     passphrase: String,
     keyfile_path: Option<String>,
 ) -> Result<DbInfo, String> {
+    let passphrase = Zeroizing::new(passphrase);
     let (path_str, expected_epoch) = {
         let session = state.session.lock().map_err(|_| "database lock poisoned")?;
         if !matches!(session.mode, DbMode::EncryptedLocked) {
@@ -598,7 +600,6 @@ fn unlock_database(
         (session.path.clone(), session.epoch)
     };
 
-    let passphrase = Zeroizing::new(passphrase);
     ensure_keyfile_is_not_db(Path::new(&path_str), keyfile_path.as_deref())?;
     let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     let options = decrypt_options(&state);
@@ -702,6 +703,7 @@ fn encrypt_database(
     passphrase: String,
     keyfile_path: Option<String>,
 ) -> Result<DbInfo, String> {
+    let passphrase = Zeroizing::new(passphrase);
     crypto::validate_new_passphrase(&passphrase).map_err(|e| e.to_string())?;
     let keyfile_hash = resolve_keyfile_hash(keyfile_path.as_deref())?;
     state
@@ -720,7 +722,6 @@ fn encrypt_database(
                 crypto::serialize_sqlite_bytes(conn).map_err(|e| e.to_string())?
             };
 
-            let passphrase = Zeroizing::new(passphrase);
             let derived_key = crypto::DerivedKey::derive_new_with_keyfile(
                 passphrase.as_str(),
                 keyfile_hash.as_deref(),
@@ -817,9 +818,9 @@ fn change_passphrase(
     current_keyfile_path: Option<String>,
     new_keyfile_path: Option<String>,
 ) -> Result<DbInfo, String> {
-    crypto::validate_new_passphrase(&new_passphrase).map_err(|e| e.to_string())?;
     let current_passphrase = Zeroizing::new(current_passphrase);
     let new_passphrase = Zeroizing::new(new_passphrase);
+    crypto::validate_new_passphrase(&new_passphrase).map_err(|e| e.to_string())?;
     let current_keyfile_hash = resolve_keyfile_hash(current_keyfile_path.as_deref())?;
     let new_keyfile_hash = resolve_keyfile_hash(new_keyfile_path.as_deref())?;
     let options = decrypt_options(&state);
@@ -1582,7 +1583,7 @@ pub fn launch_gui(db_path: Option<String>) {
         flush_signal: flusher.signal(),
     }));
     let bridge_token = match bridge::load_or_create_token() {
-        Ok(token) => Some(token),
+        Ok(token) => Some(Arc::new(token)),
         Err(err) => {
             eprintln!("Bookmarks bridge disabled: {err}");
             None

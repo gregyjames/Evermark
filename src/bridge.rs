@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::db::{self, BookmarkFilter, CollectionFilter, CreateBookmarkInput, UpdateBookmarkInput};
@@ -34,11 +35,11 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn generate_token() -> Result<String, String> {
-    let mut buf = [0u8; 32];
-    getrandom::fill(&mut buf)
+fn generate_token() -> Result<Zeroizing<String>, String> {
+    let mut buf = Zeroizing::new([0u8; 32]);
+    getrandom::fill(buf.as_mut())
         .map_err(|e| format!("Failed to generate cryptographically secure bridge token: {e}"))?;
-    Ok(hex_encode(&buf))
+    Ok(Zeroizing::new(hex_encode(buf.as_slice())))
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -71,7 +72,8 @@ fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
         }
     }
-    crypto::atomic_write(path, format!("{token}\n").as_bytes())
+    let payload = Zeroizing::new(format!("{token}\n").into_bytes());
+    crypto::atomic_write(path, payload.as_slice())
         .map_err(|e| format!("Failed to persist bridge token: {e}"))
 }
 
@@ -143,16 +145,17 @@ fn token_path() -> Option<PathBuf> {
     )
 }
 
-pub fn load_or_create_token() -> Result<String, String> {
+pub fn load_or_create_token() -> Result<Zeroizing<String>, String> {
     if let Some(path) = token_path() {
         if let Ok(existing) = fs::read_to_string(&path) {
+            let existing = Zeroizing::new(existing);
             let trimmed = existing.trim();
             if trimmed.len() >= 16 {
-                return Ok(trimmed.to_string());
+                return Ok(Zeroizing::new(trimmed.to_string()));
             }
         }
         let token = generate_token()?;
-        if let Err(err) = write_token_file(&path, &token) {
+        if let Err(err) = write_token_file(&path, token.as_str()) {
             eprintln!("Warning: {err}");
         }
         Ok(token)
@@ -977,7 +980,7 @@ fn handle_client(
     }
 }
 
-pub fn spawn_bridge(app: AppHandle, session: Arc<Mutex<DbSession>>, token: String) {
+pub fn spawn_bridge(app: AppHandle, session: Arc<Mutex<DbSession>>, token: Arc<Zeroizing<String>>) {
     thread::spawn(move || {
         let addr = format!("127.0.0.1:{BRIDGE_PORT}");
         let listener = match TcpListener::bind(&addr) {
@@ -995,10 +998,10 @@ pub fn spawn_bridge(app: AppHandle, session: Arc<Mutex<DbSession>>, token: Strin
             };
             let app_c = app.clone();
             let session_c = Arc::clone(&session);
-            let token_c = token.clone();
+            let token_c = Arc::clone(&token);
             thread::spawn(move || {
                 let _permit = permit;
-                handle_client(stream, &app_c, &session_c, &token_c);
+                handle_client(stream, &app_c, &session_c, token_c.as_str());
             });
         }
     });
