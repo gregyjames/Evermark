@@ -23,7 +23,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 18px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
@@ -51,15 +51,22 @@
 /* Editorial Stage Header */
 .stage-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 22px 15px;
+  padding: 14px 18px 12px;
   border-bottom: 1px solid var(--border);
 }
 
 .stage-header-text {
   min-width: 0;
+}
+
+.stage-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .stage-breadcrumb {
@@ -81,10 +88,11 @@
 
 .stage-title {
   margin: 0;
-  font-size: 25px;
-  line-height: 1.12;
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 1.15;
   font-weight: 600;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.028em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -163,10 +171,16 @@
   transform: scale(0.97);
 }
 
+.btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+
 .btn-primary {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .btn-primary:hover {
@@ -376,12 +390,12 @@
 
 .bm-row:hover {
   background: var(--row-hover);
-  border-color: var(--border);
+  border-color: transparent;
 }
 
 .bm-row.selected {
   background: var(--accent-wash);
-  border-color: var(--tag-border);
+  border-color: var(--accent-border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
@@ -416,8 +430,8 @@
 }
 
 .bm-monogram {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -425,7 +439,6 @@
   border-radius: var(--radius-sm);
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  box-shadow: var(--card-shadow);
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -433,14 +446,13 @@
 }
 
 .bm-favicon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   border-radius: var(--radius-sm);
   object-fit: contain;
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  box-shadow: var(--card-shadow);
   padding: 4px;
 }
 
@@ -576,10 +588,8 @@
   height: 48px;
   border-radius: 14px;
   background: var(--accent-wash);
-  border: 1px solid var(--tag-border);
-  box-shadow:
-    0 0 0 5px var(--accent-wash),
-    var(--card-shadow);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--card-shadow);
   color: var(--accent);
   display: flex;
   align-items: center;

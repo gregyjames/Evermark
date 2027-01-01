@@ -45,7 +45,8 @@
 }
 
 .sidebar-brand-title {
-  font-size: 14px;
+  font-family: var(--font-display);
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -176,6 +177,7 @@
 }
 
 .nav-row {
+  position: relative;
   appearance: none;
   border: 0;
   background: transparent;
@@ -204,6 +206,22 @@
   background: var(--accent-wash);
   color: var(--accent);
   font-weight: 500;
+}
+
+.nav-row.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.nav-row.active .nav-count {
+  color: var(--accent);
+  opacity: 0.85;
 }
 
 .nav-row.tag-row {
